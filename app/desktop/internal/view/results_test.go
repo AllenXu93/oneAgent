@@ -636,3 +636,42 @@ func TestSessionInspectorSharesSplit(t *testing.T) {
 		t.Fatal("lost previous preview")
 	}
 }
+
+func TestCodexQuestionReplyInTranscript(t *testing.T) {
+	const raw = `<send_user_message_question_reply>
+[{"questionItemId":"[\"request_user_input_async\",\"call_example\",0]","question":"推荐用哪种方式？","answer":"先比较两种方案"}]
+</send_user_message_question_reply>`
+	for _, paper := range []bool{false, true} {
+		src := newFakeSource(t)
+		src.rows[0].Engine = "codex"
+		s := src.rows[0]
+		src.events[s.Key] = []engine.Event{{Type: engine.TypeUser, TurnID: "history_msg_question", Time: time.Now(), Text: raw}}
+		a := New(src)
+		if paper {
+			a.theme = paperPalette
+		}
+		a.openSession(s.Key)
+		if paper {
+			// Also cover updates received after opening the session.
+			event := userEvent(1, 1, "live_question", raw)
+			event.Parts = []engine.MessagePart{{Type: "text", Text: raw}}
+			a.applyWindowFrame(feedFor(t, a, s.Key), s.Key, source.ConversationWindow{Status: "running", Events: []engine.Event{event}})
+		}
+		window := ui.NewTester(a.View, 900, 650)
+		window.Frame()
+		window.Frame()
+		prompt, id := a.sourceLastUserTurn(s)
+		if id == "" || paper && id != "live_question" || prompt != "> 推荐用哪种方式？\n\n先比较两种方案" {
+			t.Fatalf("linked draft: %s %q", id, prompt)
+		}
+		text := strings.Join(window.Texts(), " ")
+		for _, hidden := range []string{"send_user_message_question_reply", "questionItemId", "call_example"} {
+			if strings.Contains(text, hidden) {
+				t.Fatalf("paper=%v leaked %q: %s", paper, hidden, text)
+			}
+		}
+		if !strings.Contains(text, "推荐用哪种方式？") || !strings.Contains(text, "先比较两种方案") {
+			t.Fatalf("paper=%v lost question or answer: %s", paper, text)
+		}
+	}
+}

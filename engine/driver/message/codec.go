@@ -13,12 +13,15 @@ import (
 type Prompt struct {
 	Text          string
 	Files, Images []string
+	// Keep an imported reply lossless without treating edited text as a reply.
+	nativeReply string
 }
 
 type Codec struct {
 	// TitleText optionally recognizes older headers too ambiguous to strip
 	// from the displayed message. The original event remains untouched.
 	TitleText           func(string) string
+	DecodeReply         func(string) (string, bool)
 	Scheme, SessionHost string
 	Aliases             []string
 	DecodeFiles         func(text string, hasImages bool) (string, []string)
@@ -37,10 +40,20 @@ func (c Codec) Encode(p Prompt) string {
 	if p.Text == "" && len(p.Images) > 0 {
 		return "请查看附件中的图片。"
 	}
+	if p.nativeReply != "" && c.DecodeReply != nil && len(p.Images) == 0 {
+		if body, ok := c.DecodeReply(p.nativeReply); ok && body == p.Text {
+			return p.nativeReply
+		}
+	}
 	return p.Text
 }
 
 func (c Codec) Decode(text string, hasImages bool) Prompt {
+	if c.DecodeReply != nil {
+		if body, ok := c.DecodeReply(text); ok {
+			return Prompt{Text: body, nativeReply: text}
+		}
+	}
 	body, images := SplitImages(text)
 	var files []string
 	if strings.Contains(body, "附件文件：") {

@@ -734,6 +734,11 @@ func (a *App) sourceLastUserTurn(s model.Session) (prompt, turnID string) {
 		for j := len(turn.Blocks) - 1; j >= 0; j-- {
 			b := turn.Blocks[j]
 			if b.Kind == model.BlockUser && strings.TrimSpace(b.Text) != "" {
+				if decode := engine.Messages(s.Engine).DecodeReply; decode != nil {
+					if reply, ok := decode(b.Text); ok {
+						return reply, turn.ID
+					}
+				}
 				return strings.TrimSpace(b.Text), turn.ID
 			}
 		}
