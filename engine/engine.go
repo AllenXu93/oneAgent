@@ -47,6 +47,11 @@ const (
 
 // Event kinds a host may render differently.
 const (
+	// Scheduled messages carry the task name in Summary. A task's instructions
+	// are a notice so they never become user input or a new turn boundary.
+	NoticeScheduledTask = "scheduled_task"
+	AssistantUpdate     = "scheduled_update"
+	AssistantNoUpdate   = "scheduled_no_update"
 	// NoticeWriterBusy marks a message waiting for Codex to release its writer.
 	NoticeWriterBusy = "writer_busy"
 	// UserSteer is a user message delivered inside the current turn.

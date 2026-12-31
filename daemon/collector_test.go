@@ -631,3 +631,47 @@ func TestClaudeSteerRepairsCollectedHistory(t *testing.T) {
 		}
 	}
 }
+
+func TestCodexScheduledHeartbeatReplay(t *testing.T) {
+	a := newMachine(t, nil, "a")
+	ctx := t.Context()
+	const id = "019a0000-0000-7000-8000-000000000088"
+	root := a.cfg.Collect.Dirs["codex"]
+	t.Setenv("CODEX_HOME", root)
+	path := filepath.Join(root, "sessions", "rollout-"+id+".jsonl")
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		t.Fatal(err)
+	}
+	body := fmt.Sprintf(`{"type":"session_meta","payload":{"id":%q,"cwd":"/worktree"}}
+{"type":"event_msg","payload":{"type":"task_started","turn_id":"run","turn_attribution":{"turn_trigger":"automation_heartbeat_scheduled"}}}
+{"type":"response_item","timestamp":"2026-12-31T10:00:02Z","payload":{"type":"function_call_output","namespace":"agent","name":"automation_run","output":"<heartbeat><automation_id>test</automation_id><current_time_iso>2026-12-31T10:00:02Z</current_time_iso><instructions>check reviews</instructions></heartbeat>"}}
+{"type":"response_item","timestamp":"2026-12-31T10:00:03Z","payload":{"type":"custom_tool_call","name":"exec_command","call_id":"one","input":"{}"}}
+{"type":"response_item","timestamp":"2026-12-31T10:00:04Z","payload":{"type":"custom_tool_call_output","call_id":"one","output":"ok"}}
+{"type":"response_item","timestamp":"2026-12-31T10:01:55Z","payload":{"type":"message","role":"assistant","phase":"final_answer","content":"<heartbeat><automation_id>test</automation_id><decision>DONT_NOTIFY</decision><message>all clear</message></heartbeat>"}}
+{"type":"event_msg","payload":{"type":"task_complete","turn_id":"run"}}
+`, id)
+	if err := os.WriteFile(path, []byte(body), 0600); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := local.Key{Engine: "codex", NativeID: id}
+	if err = a.d.db.Commit(ctx, key, local.Step{Path: path, Offset: info.Size(), Size: info.Size(), ModTime: info.ModTime(), Updated: info.ModTime(), Complete: true,
+		Meta:   engine.SessionMeta{CWD: "/worktree", CodexRolloutVersion: 6},
+		Events: []store.Event{{Event: engine.Event{Type: engine.TypeAssistant, Text: "<heartbeat>old</heartbeat>"}}}}); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		a.sync()
+		page, err := newConversations(a.d.sessions, a.d.db).Read(ctx, ConversationRead{ID: "codex:" + id, View: session.ViewSummary})
+		if err != nil || len(page.Turns) != 1 {
+			t.Fatalf("summary: %+v, err = %v", page.Turns, err)
+		}
+		run := page.Turns[0]
+		if run.Scheduled == nil || run.Scheduled.Prompt != "check reviews" || !run.Scheduled.Quiet || run.Scheduled.Name != "test" || run.User != "" || run.Reply != "all clear" || run.Tools != 1 || run.ID != "run" {
+			t.Fatalf("run: %+v, task: %+v", run, run.Scheduled)
+		}
+	}
+}

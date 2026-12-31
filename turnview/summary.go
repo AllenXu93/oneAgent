@@ -21,6 +21,7 @@ type Steer struct {
 // A conversation shell renders every turn but the open one from these, so a
 // tool result joining its call cannot change the number of rows on screen.
 type TurnView struct {
+	Scheduled       *ScheduledTask       `json:"scheduled,omitempty"`
 	Key             string               `json:"key"`
 	ID              string               `json:"id,omitempty"`
 	Index           int                  `json:"index"`
@@ -65,7 +66,7 @@ func SummaryTurn(v TurnView) *Turn {
 	t := &Turn{
 		ID: v.ID, Key: v.Key, Index: v.Index, Order: v.Order, Status: v.Status,
 		Started: v.Started, Finished: v.Finished, Cost: v.Cost,
-		Summary: true, ToolCount: v.Tools, ThinkingCount: v.Thinking,
+		Scheduled: v.Scheduled, Summary: true, ToolCount: v.Tools, ThinkingCount: v.Thinking,
 	}
 	if v.User != "" || len(v.UserParts) > 0 {
 		t.Blocks = append(t.Blocks, &Block{Kind: BlockUser, Text: v.User, Parts: v.UserParts, Fork: v.UserFork, MessageID: v.UserMessageID, Time: v.Started})
@@ -137,14 +138,15 @@ func View(t *Turn) TurnView {
 
 func view(t *Turn, fullReply bool) TurnView {
 	v := TurnView{
-		Key:      t.Key,
-		ID:       t.ID,
-		Index:    t.Index,
-		Order:    t.Order,
-		Status:   viewStatus(t),
-		Started:  t.Started,
-		Finished: t.Finished,
-		Cost:     t.Cost,
+		Scheduled: t.Scheduled,
+		Key:       t.Key,
+		ID:        t.ID,
+		Index:     t.Index,
+		Order:     t.Order,
+		Status:    viewStatus(t),
+		Started:   t.Started,
+		Finished:  t.Finished,
+		Cost:      t.Cost,
 	}
 	var reply *Block
 	beforeReply := 0
