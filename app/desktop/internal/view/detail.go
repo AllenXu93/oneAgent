@@ -64,7 +64,9 @@ func (a *App) header(c *ui.Context) {
 			}
 		}
 	}
-	a.toolbox.docked = a.display.Appearance.ToolboxCollapsed || queued || height > 0 && height+a.toolbox.reserved < 260
+	// Review links align the target at the very top of the viewport.
+	a.toolbox.docked = a.display.Appearance.ToolboxCollapsed || a.reviews.jump != nil ||
+		queued || height > 0 && height+a.toolbox.reserved < 260
 
 	// The header is the window's drag strip too, so it can sit at the very
 	// top of the pane with no title band above it.
