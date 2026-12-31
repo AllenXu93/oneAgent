@@ -312,11 +312,11 @@ $ oneagent session send 5b3bfe0b974a78a5b1ded047 用一句话回答：hello.txt 
 |---|---|
 | `started` | session 原本空闲，开始新一轮 |
 | `steered` | 加入正在运行的这一轮（agy ACP、Claude、Codex、Grok、pi） |
-| `queued` | 排到下一轮（CLI 无法接收本轮追加，或消息带了 `--model`、`--effort`、`--env`、`--image`、`--system-prompt`） |
+| `queued` | 排到下一轮（CLI 无法接收本轮追加，或消息带了 `--model`、`--effort`、`--env`、`--system-prompt`） |
 
 `session send --env NAME=VALUE` 只给这条消息开始的那一轮，覆盖 session 上同名的值，之后的消息回到 session 的值。已经跑起来的进程换不了环境，所以带 `--env` 的消息不会 `steered`，而是 `queued`。
 
-`session send --image PATH` 给这一轮附图片（可重复），带图片的消息同样单独成一轮。`session send --system-prompt TEXT` 替换 session 的系统提示词，从这条消息起生效，之后的消息也用它；只想给新 session 设，用 `new --system-prompt`。
+`session send --image PATH` 给这一轮附图片（可重复）。oneAgent 正在执行的 Codex 和 Claude Code 轮次支持带图插话，原 Codex 窗口控制的轮次只能排队。`session send --system-prompt TEXT` 替换 session 的系统提示词，从这条消息起生效，之后的消息也用它；只想给新 session 设，用 `new --system-prompt`。
 
 ```console
 $ oneagent session read --chat --limit 2 5b3bfe0b974a78a5b1ded047

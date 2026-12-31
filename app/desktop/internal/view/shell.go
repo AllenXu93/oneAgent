@@ -142,6 +142,7 @@ func (a *App) startSessionShell(nc *newChatState, info source.EngineInfo, text, 
 	}
 
 	fork := nc.forkKey != ""
+	req.PromptSuggestions = !fork && a.wantSuggestion(sh.Session, text)
 	a.watching.Add(1)
 	go func() {
 		defer a.watching.Done()
@@ -197,6 +198,9 @@ func (a *App) startSessionShell(nc *newChatState, info source.EngineInfo, text, 
 			}
 			selected := a.selected == sh.Key
 			a.finishShell(sh, result, key, sessions, listErr, events, evErr)
+			if selected && req.PromptSuggestions {
+				a.followSuggestion(key, result.TurnID)
+			}
 			if speedErr != nil && selected {
 				a.sendErr = "保存会话速度失败：" + speedErr.Error()
 			}

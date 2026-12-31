@@ -104,6 +104,19 @@ func TestQueueRowBecomesTheTranscriptTurn(t *testing.T) {
 	}
 }
 
+func TestComposerSendReceipts(t *testing.T) {
+	for _, tc := range []struct{ mode, want string }{
+		{"started", ""},
+		{"done", ""},
+		{"queued", "已排队，本轮结束后运行"},
+		{"steered", "已加入本轮"},
+	} {
+		if got := receiptLabel(tc.mode); got != tc.want {
+			t.Errorf("receiptLabel(%q) = %q, want %q", tc.mode, got, tc.want)
+		}
+	}
+}
+
 func TestLateQueueReceiptDoesNotReviveStartedMessage(t *testing.T) {
 	receipt := make(chan struct{})
 	acknowledge := sync.OnceFunc(func() { close(receipt) })
@@ -125,7 +138,7 @@ func TestLateQueueReceiptDoesNotReviveStartedMessage(t *testing.T) {
 	}
 	acknowledge()
 	app.watching.Wait()
-	if len(app.pendings(key)) != 0 || app.echo[key].Text != "" || app.receipt != receiptLabel("started") || app.scrollToLast {
+	if len(app.pendings(key)) != 0 || app.echo[key].Text != "" || app.receipt != "" || app.scrollToLast {
 		t.Fatalf("late receipt disturbed the transcript: pending=%+v echo=%+v receipt=%q scroll=%v",
 			app.pendings(key), app.echo[key], app.receipt, app.scrollToLast)
 	}
@@ -138,5 +151,54 @@ func TestQueueSnapshotDoesNotDuplicateAcceptedEcho(t *testing.T) {
 	app.applyQueued(key, []store.QueuedMessage{{TurnID: "next", Text: "accepted"}, {TurnID: "later", Text: "waiting"}})
 	if pending := app.pendings(key); len(pending) != 1 || pending[0].TurnID != "later" {
 		t.Fatalf("queue should only include the message still waiting: %+v", pending)
+	}
+}
+
+type externalQueueSource struct {
+	*fakeSource
+	removeErr error
+}
+
+func (s externalQueueSource) RemoveQueued(context.Context, string, string) error { return s.removeErr }
+
+func TestCodexExternalQueueTransfer(t *testing.T) {
+	for _, mode := range []string{"ready", "started", "image", "remote"} {
+		t.Run(mode, func(t *testing.T) {
+			f := externalQueueSource{fakeSource: newFakeSource(t)}
+			f.rows[1].NativeID = "native-id"
+			f.rows[1].Remote = mode == "remote"
+			if mode == "started" {
+				f.removeErr = context.Canceled
+			}
+			a := New(f)
+			key := f.rows[1].Key
+			a.openSession(key)
+			a.applyQueued(key, []store.QueuedMessage{{TurnID: "queued-id", Text: "补充要求", ExternalWriter: true, HasImages: mode == "image"}})
+			w := ui.NewTester(func(c *ui.Context) {
+				for _, p := range a.pendings(key) {
+					a.queuedRow(c, p)
+				}
+			}, 650, 100)
+			w.Frame()
+			if mode == "image" || mode == "remote" {
+				if w.HasText("取回并复制") || w.HasText("加入本轮") {
+					t.Fatal(w.Texts())
+				}
+				return
+			}
+			if err := w.Click("取回并复制"); err != nil {
+				t.Fatal(err)
+			}
+			a.watching.Wait()
+			a.drainMain()
+			w.Frame()
+			if mode == "started" {
+				if len(w.OpenedURLs()) > 0 || w.Clipboard() != "" || a.draft != "" || len(a.pending) != 1 {
+					t.Fatal("transferred a running message")
+				}
+			} else if len(w.OpenedURLs()) != 1 || w.OpenedURLs()[0] != "codex://threads/native-id" || w.Clipboard() != "补充要求" || a.draft != "补充要求" || len(a.pending) != 0 {
+				t.Fatalf("urls %v clipboard %q draft %q pending %d", w.OpenedURLs(), w.Clipboard(), a.draft, len(a.pending))
+			}
+		})
 	}
 }

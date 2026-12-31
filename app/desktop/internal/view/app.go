@@ -82,6 +82,7 @@ type App struct {
 	island        agentIsland
 	board         *agentBoard
 	family        familyCache
+	suggestion    *promptSuggestion
 	switchRows    []model.Session // stable keyboard targets while the session switcher is open
 	// pickOpen names the select whose panel is open; pickQuery is its search
 	// text, and pickIndex the row the keyboard is on. One select opens at a
@@ -413,9 +414,7 @@ func newApp(src source.Source) *App {
 // that has no window to show first.
 func (a *App) loadSync() {
 	a.refreshSync()
-	if len(a.sessions) > 0 {
-		a.openSession(a.sessions[0].Key)
-	}
+	a.openFirstSession()
 }
 
 // Attach gives the app its window, for updates from a running turn, and
@@ -503,7 +502,13 @@ func (a *App) openFirstSession() {
 	a.loadingList = false
 	if a.selected == "" && len(a.sessions) > 0 && a.assistant == nil &&
 		a.settings == nil && a.board == nil && a.newChat == nil && a.recap == nil && a.completions.target.Session == "" {
-		a.openSession(a.sessions[0].Key)
+		for i := range a.sessions {
+			s := &a.sessions[i]
+			if !a.hiddenInSidebar(s) {
+				a.openSession(s.Key)
+				return
+			}
+		}
 	}
 }
 
@@ -620,6 +625,7 @@ type sidebarTreeCache struct {
 	sessions, workspaces         uint64
 	timeline                     homeTimeline
 	counts                       sidebarCounts
+	total, archived              int
 	visible                      []model.Session
 	roots                        []*tree.Node
 }

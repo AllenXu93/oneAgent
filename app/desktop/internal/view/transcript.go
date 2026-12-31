@@ -70,6 +70,19 @@ func (a *App) turn(c *ui.Context, v transcriptView, t *model.Turn) {
 	}
 
 	a.turnColumn(c).Children(func() {
+		if t.Scheduled != nil {
+			a.scheduledTask(c, t, running)
+			if quietCheck(t, running) && !t.CheckOpen {
+				// Keep errors, attachments and intervening user messages visible.
+				for _, b := range t.Blocks {
+					if messages[b] && !hiddenSet[b] && (b.Kind != model.BlockAssistant || turnview.ImageOnly(b)) {
+						a.block(c, v, b)
+					}
+				}
+				a.resultEntry(c, t, running)
+				return
+			}
+		}
 		if running && !t.Summary && v.detail.Session.Engine == "codex" && hasTool(hidden) {
 			a.liveSteps(c, v, t, messages, hiddenSet)
 			a.resultEntry(c, t, running)

@@ -77,9 +77,10 @@ func claudeModelBase(model string) string {
 // is not acceptance: the native start, the manual boundary and the matching
 // local-command result are required together.
 type claudeHeld struct {
-	input   *claudeInput
-	proc    *proc
-	closeFn func()
+	suggestion chan string
+	input      *claudeInput
+	proc       *proc
+	closeFn    func()
 
 	mu                                                                               sync.Mutex
 	thread                                                                           string
@@ -119,6 +120,7 @@ func (c *claudeHeld) observe(raw []byte) {
 	defer c.mu.Unlock()
 	var e struct {
 		Type           string  `json:"type"`
+		Suggestion     string  `json:"suggestion"`
 		Subtype        string  `json:"subtype"`
 		Model          string  `json:"model"`
 		Session        string  `json:"session_id"`
@@ -172,6 +174,13 @@ func (c *claudeHeld) observe(raw []byte) {
 				c.failure = "wrong-native-session"
 				c.wake()
 			}
+		}
+		return
+	}
+	if e.Type == "prompt_suggestion" && c.suggestion != nil {
+		select {
+		case c.suggestion <- e.Suggestion:
+		default:
 		}
 		return
 	}

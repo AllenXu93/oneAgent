@@ -78,6 +78,30 @@ func TestClaudeSteerJoinsTheRunningTurn(t *testing.T) {
 	}
 }
 
+func TestClaudeSteerImages(t *testing.T) {
+	h := newHarness(t, claudeForTest(t), "steer")
+	turn, _ := startAndWait(t, h, h.request(false))
+	path := filepath.Join(t.TempDir(), "sample.png")
+	if err := turn.SteerImages(context.Background(), "look", []string{path}); err == nil {
+		t.Fatal("missing image silently dropped")
+	}
+	if err := os.WriteFile(path, []byte("abc"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := turn.SteerImages(context.Background(), "look", []string{path}); err != nil {
+		t.Fatal(err)
+	}
+	if result := waitResult(t, turn); result.Err != nil {
+		t.Fatal(result.Err)
+	}
+	log := h.logged()
+	for _, want := range []string{`"text":"look"`, `"type":"image"`, `"media_type":"image/png"`, `"data":"YWJj"`} {
+		if !strings.Contains(log, want) {
+			t.Fatalf("missing %s in %s", want, log)
+		}
+	}
+}
+
 // A result that comes before Claude took a steer does not end the turn: the steer
 // starts another one, and its result does.
 func TestClaudeTurnWaitsForSteersToBeTaken(t *testing.T) {

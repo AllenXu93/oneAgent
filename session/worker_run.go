@@ -173,6 +173,9 @@ func (w *worker) runTurn(ctx context.Context, session Session, active ActiveTurn
 			active.Proc.Alive() && (active.HeldUntil.IsZero() || time.Until(active.HeldUntil) > 0)
 	}
 	req.Hold = holdWanted
+	req.PromptSuggestions = active.PromptSuggestions && !compact && !memoryReview &&
+		!req.NoTools && !req.Fork && req.Adopt == nil && active.Finalizer == "" &&
+		active.CodexQueue == nil && w.engine.Capabilities().PromptSuggestions
 	w.logMu.Lock()
 	w.turn, w.turnID, w.seq, w.skip = active.N, active.ID, 0, skip
 	w.lastParsedError = ""
@@ -200,7 +203,7 @@ func (w *worker) runTurn(ctx context.Context, session Session, active ActiveTurn
 		})
 		defer timer.Stop()
 	}
-	if req.Adopt == nil && !compact && !active.WaitingForWriter && active.CodexQueue == nil && !w.takeLogged(active.Prompt) {
+	if req.Adopt == nil && !compact && !active.WaitingForWriter && active.CodexQueue == nil {
 		event := engine.Event{Type: engine.TypeUser, Text: engine.MessageWithImages(active.Prompt, active.Images)}
 		if session.Engine == "codex" && canUseCodexQueue(req) {
 			event.ClientMessageID = engine.CodexClientMessageID(active.ID)
@@ -268,6 +271,8 @@ func (w *worker) runTurn(ctx context.Context, session Session, active ActiveTurn
 			result = <-turn.Done
 		}
 	}
+	// Finish committing any in-flight steer before publishing this turn's result.
+	w.queueSteer.Lock()
 	w.mu.Lock()
 	cancelled := w.cancelled == active.ID
 	timedOut := w.timedOut == active.ID
@@ -286,6 +291,7 @@ func (w *worker) runTurn(ctx context.Context, session Session, active ActiveTurn
 		w.lastErr = nil
 	}
 	w.mu.Unlock()
+	w.queueSteer.Unlock()
 	// A finalizer keeps the turn pending with its CLI alive. When the CLI could not be
 	// kept, the record says expired so the host can still compact it as a new turn.
 	status, kind := turnStatus(active, result, cancelled, timedOut, stopping)
@@ -376,16 +382,42 @@ func (w *worker) runTurn(ctx context.Context, session Session, active ActiveTurn
 	if hold != nil {
 		w.waitHold(ctx, hold, holdFor)
 	}
+	var reader *suggestionReader
+	if req.PromptSuggestions && live != nil && live.Suggestion != nil && status == StatusCompleted {
+		w.mu.Lock()
+		reader = w.suggestions[active.ID]
+		if reader != nil {
+			w.stopSuggestion = reader.cancel
+		}
+		w.mu.Unlock()
+	}
 	var used string
 	w.save("end this turn", func(s *Session) {
 		queuedByCodex := s.Active != nil && s.Active.CodexQueue != nil
 		s.Active = nil
+		if reader != nil {
+			if len(s.Queue) > 0 || s.Status == StatusCancelled {
+				reader.cancel()
+			} else {
+				// Publish the normal resting status before waiting for a draft.
+				s.Status, s.Error, s.IncompleteReason = StatusCompleted, "", ""
+			}
+		}
 		if result.Err == nil && !compact && !queuedByCodex {
 			used = s.noteUsed(session.Model, session.Effort, result)
 		}
 	})
 	if used != "" {
 		w.event(engine.Event{Type: engine.TypeNotice, Text: used})
+	}
+	if reader != nil {
+		reader.offer(ctx, live.Suggestion, active.Prompt)
+		w.mu.Lock()
+		w.stopSuggestion = nil
+		w.mu.Unlock()
+	}
+	if req.PromptSuggestions && live != nil && live.Suggestion != nil {
+		live.Suggestion.Close()
 	}
 	if err := os.RemoveAll(dir); err != nil {
 		fmt.Fprintln(w.stderr, "clean up this turn's files:", err)

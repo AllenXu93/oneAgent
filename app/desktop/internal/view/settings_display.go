@@ -227,8 +227,10 @@ func (a *App) settingsConversation(c *ui.Context) {
 	b := &a.display.Behavior
 	preferenceGroup(c, "发送与阅读", func() {
 		queue := !b.PreferSteer
-		preferenceToggle(c, "后续消息默认排队", "关闭后优先加入本轮。按 Ctrl+Enter 可临时切换发送方式，图片等无法中途插入的消息仍会排队。", &queue)
+		preferenceToggle(c, "后续消息默认排队", "关闭后优先加入本轮。按 Ctrl+Enter 可临时切换发送方式，由原 Codex 窗口控制的轮次只能排队。", &queue)
 		b.PreferSteer = !queue
+		ui.Divider(c)
+		preferenceToggle(c, "推荐下一句", "本机 Codex、Claude Code 及支持建议的 agy、Grok。Tab 采纳，Esc 忽略。可能额外消耗模型用量。", &b.PromptSuggestions)
 		ui.Divider(c)
 		follow := !b.KeepPosition
 		preferenceToggle(c, "发送时跳到最新消息", "关闭后，向上翻阅时发送普通消息会保留阅读位置。", &follow)
@@ -258,8 +260,15 @@ func (a *App) settingsWorkspaceDisplay(c *ui.Context) {
 		})
 		ui.Divider(c)
 		preferenceToggle(c, "显示空工作空间", "没有会话的工作空间也会出现在侧栏。搜索或筛选时自动隐藏。", &p.ShowEmpty)
+		ui.Divider(c)
+		showSubagents := !p.HideSubagents
+		preferenceToggle(c, "显示子 Agent", "关闭后，侧栏隐藏子 Agent，保留 BTW 侧聊。仍可从主会话查看子 Agent。", &showSubagents)
+		p.HideSubagents = !showSubagents
 	})
 	if p != a.display.Workspace {
+		if p.HideSubagents != a.display.Workspace.HideSubagents {
+			a.sidebarHint = ""
+		}
 		a.display.Workspace = p
 		a.treeCache.valid = false
 		a.saveDisplay()

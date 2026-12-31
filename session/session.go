@@ -61,8 +61,8 @@ type Job struct {
 	TurnSpec
 }
 
-func (j Job) steerable(active *ActiveTurn) bool {
-	return j.TurnID != "" && j.Kind != JobCompact && !j.SeparateTurn && j.TurnSpec.steerableWith(active.serviceTier())
+func (j Job) steerable(active *ActiveTurn, imageSteer bool) bool {
+	return j.TurnID != "" && j.Kind != JobCompact && !j.SeparateTurn && j.TurnSpec.steerableWith(active.serviceTier(), imageSteer)
 }
 
 // UnmarshalJSON also accepts the older form of a queue entry, a bare prompt string.
@@ -132,8 +132,12 @@ type ActiveTurn struct {
 	CodexQueue *engine.CodexQueueAttempt `json:"codex_queue,omitempty"`
 }
 
+func (a *ActiveTurn) externalWriter() bool {
+	return a != nil && (a.WaitingForWriter || a.CodexQueue != nil)
+}
+
 func (a *ActiveTurn) serviceTier() string {
-	if a == nil || a.WaitingForWriter || a.CodexQueue != nil {
+	if a == nil || a.externalWriter() {
 		return ""
 	}
 	return a.ServiceTier

@@ -20,8 +20,8 @@ import (
 const CodexMetadataVersion = 3
 
 // CodexRolloutVersion tracks parser changes that require replaying affected
-// rollouts. Version 6 recognizes annotated image blocks and file inputs.
-const CodexRolloutVersion = 6
+// rollouts. Version 7 recognizes scheduled prompts and replies.
+const CodexRolloutVersion = 7
 
 const codexScheduledAutomation = "automation_heartbeat_scheduled"
 
@@ -277,7 +277,7 @@ func CodexRolloutNeedsReplay(line []byte, version int) bool {
 			return true
 		}
 	}
-	if version < 3 && bytes.Contains(line, []byte(codexScheduledAutomation)) {
+	if version < 7 && bytes.Contains(line, []byte(codexScheduledAutomation)) {
 		var meta SessionMeta
 		(codexSessions{}).ParseLine(line, &meta)
 		if meta.CodexAutomationTurn && meta.CodexOpenTurnID != "" {
@@ -369,7 +369,7 @@ func CodexTitle(text string) string {
 	return PromptTitle("codex", events[0].Text)
 }
 
-func (codexSessions) ParseLine(line []byte, meta *SessionMeta) (events []Event, _ time.Time) {
+func (s codexSessions) ParseLine(line []byte, meta *SessionMeta) (events []Event, _ time.Time) {
 	meta.CodexUserRow = CodexUserRow{}
 	var row struct {
 		Type      string `json:"type"`
@@ -410,6 +410,7 @@ func (codexSessions) ParseLine(line []byte, meta *SessionMeta) (events []Event, 
 			// cwd, so both shapes decode.
 			Summary      textParts       `json:"summary"`
 			Name         string          `json:"name"`
+			Namespace    string          `json:"namespace"`
 			Arguments    json.RawMessage `json:"arguments"`
 			Input        json.RawMessage `json:"input"`
 			CallID       string          `json:"call_id"`
@@ -508,7 +509,13 @@ func (codexSessions) ParseLine(line []byte, meta *SessionMeta) (events []Event, 
 			meta.CodexTurnID = p.TurnID
 			meta.CodexPrompt = nil
 			meta.CodexOpenTurnID = p.TurnID
-			meta.CodexAutomationTurn = p.TurnAttribution.Trigger == codexScheduledAutomation
+			// A desktop update may abort a scheduled turn, then resume it
+			// without emitting the automation_run input a second time.
+			resumed := p.TurnAttribution.Trigger == "app_update_resume" && meta.CodexAutomationID != ""
+			meta.CodexAutomationTurn = p.TurnAttribution.Trigger == codexScheduledAutomation || resumed
+			if !resumed {
+				meta.CodexAutomationID = ""
+			}
 			meta.State = StateOpen
 		case "task_complete", "turn_aborted":
 			if meta.CodexPrompt != nil && (p.TurnID == "" || p.TurnID == meta.CodexPrompt.TurnID) {
@@ -517,6 +524,9 @@ func (codexSessions) ParseLine(line []byte, meta *SessionMeta) (events []Event, 
 			if meta.CodexOpenTurnID == "" || p.TurnID == "" || p.TurnID == meta.CodexOpenTurnID {
 				meta.CodexOpenTurnID = ""
 				meta.CodexAutomationTurn = false
+				if p.Type != "turn_aborted" {
+					meta.CodexAutomationID = ""
+				}
 				meta.State = StateDone
 			}
 		case "error":
@@ -546,6 +556,15 @@ func (codexSessions) ParseLine(line []byte, meta *SessionMeta) (events []Event, 
 			event := Event{Type: TypeAssistant, Text: value}
 			if p.Phase == "final_answer" {
 				event.NativeMessageID = CodexForkPoint(meta.CodexTurnID)
+				if meta.CodexAutomationTurn {
+					if id, message, quiet, ok := codex.ScheduledReply(value); ok && (meta.CodexAutomationID == "" || meta.CodexAutomationID == id) {
+						event.Text, event.Kind = message, AssistantUpdate
+						if quiet {
+							event.Kind = AssistantNoUpdate
+						}
+						event.Summary = codex.AutomationName(s.DefaultRoot(), meta.NativeID, id)
+					}
+				}
 			}
 			// Legacy rollouts without a native start marker fall back to reply phase.
 			if meta.CodexOpenTurnID == "" && (p.Phase == "final_answer" || p.Phase == "") {
@@ -598,6 +617,14 @@ func (codexSessions) ParseLine(line []byte, meta *SessionMeta) (events []Event, 
 	case "function_call_output", "custom_tool_call_output":
 		meta.State = StateOpen
 		output := flexibleText(p.Output)
+		if meta.CodexAutomationTurn && p.Type == "function_call_output" &&
+			(p.Name == "automation_run" && p.Namespace == "agent" || p.Name == "automation_update" && p.Namespace == "codex_app") {
+			if id, prompt, ok := codex.ScheduledPrompt(output); ok {
+				meta.CodexAutomationID = id
+				return []Event{{Type: TypeNotice, Kind: NoticeScheduledTask, Text: prompt,
+					Summary: codex.AutomationName(s.DefaultRoot(), meta.NativeID, id)}}, at
+			}
+		}
 		return []Event{{Type: TypeToolResult, CallID: p.CallID, Output: output, IsError: codexFailed(p.Output, output)}}, at
 	}
 	return nil, at

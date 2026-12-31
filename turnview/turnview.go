@@ -35,6 +35,14 @@ type ModelUsage struct {
 	Unpriced   bool    `json:"unpriced,omitempty"`
 }
 
+// ScheduledTask keeps the instructions separate from a human prompt.
+// Quiet means the completed check produced no update requiring attention.
+type ScheduledTask struct {
+	Name   string `json:"name"`
+	Prompt string `json:"prompt,omitempty"`
+	Quiet  bool   `json:"quiet,omitempty"`
+}
+
 // Turn is one user message and everything the agent did for it.
 type Turn struct {
 	ID string `json:"id,omitempty"`
@@ -42,16 +50,19 @@ type Turn struct {
 	// the ordinal for a transcript that has none. A window matches a turn's
 	// whole-session price to the row it shows by this key, and a client asks
 	// for one turn by it.
-	Key      string      `json:"key,omitempty"`
-	Index    int         `json:"index"`
-	Order    int         `json:"order,omitempty"`
-	Status   string      `json:"status"`
-	Model    string      `json:"model,omitempty"`
-	Effort   string      `json:"effort,omitempty"`
-	Started  time.Time   `json:"started_at,omitzero"`
-	Finished time.Time   `json:"finished_at,omitzero"`
-	Cost     CostSummary `json:"cost"`
-	Blocks   []*Block    `json:"blocks"`
+	Key        string         `json:"key,omitempty"`
+	Index      int            `json:"index"`
+	Order      int            `json:"order,omitempty"`
+	Status     string         `json:"status"`
+	Model      string         `json:"model,omitempty"`
+	Effort     string         `json:"effort,omitempty"`
+	Started    time.Time      `json:"started_at,omitzero"`
+	Finished   time.Time      `json:"finished_at,omitzero"`
+	Cost       CostSummary    `json:"cost"`
+	Blocks     []*Block       `json:"blocks"`
+	Scheduled  *ScheduledTask `json:"scheduled,omitempty"`
+	CheckOpen  bool           `json:"-"`
+	PromptOpen bool           `json:"-"`
 	// Open is view state: the intermediate steps expanded. A finished turn
 	// otherwise shows only the prompt and the final reply.
 	Open bool `json:"open,omitempty"`

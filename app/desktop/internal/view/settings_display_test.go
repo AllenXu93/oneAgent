@@ -31,6 +31,10 @@ func TestDisplaySettingsLivePreviewAndReset(t *testing.T) {
 		t.Fatal(err)
 	}
 	w.Frame()
+	clickAccess(t, w, "开关 · 推荐下一句")
+	if !src.prefs.Behavior.PromptSuggestions {
+		t.Fatal("suggestion preference not saved")
+	}
 	clickAccess(t, w, "开关 · 后续消息默认排队")
 	if !src.prefs.Behavior.PreferSteer {
 		t.Fatal("queue preference not saved")
@@ -110,7 +114,7 @@ func TestDisplaySendBehavior(t *testing.T) {
 			t.Fatal("send refused")
 		}
 		a.watching.Wait()
-		if image && (src.steers != 0 || len(a.pending) != 1) || !image && src.steers != 1 {
+		if src.steers != 1 || len(a.pending) != 0 || image && len(a.echo[a.selected].Images) != 1 {
 			t.Fatalf("image=%v steers=%v pending=%d", image, src.steers, len(a.pending))
 		}
 	}
@@ -231,5 +235,43 @@ func TestSettingsGatewayRequiresNewToken(t *testing.T) {
 	a.saveRemoteSettings()
 	if src.writes != 1 || a.settings.remoteToken != "" || a.settings.remoteErr != "" {
 		t.Fatal("new connection not applied")
+	}
+}
+
+func TestShowSubagentsSetting(t *testing.T) {
+	src := &displaySource{fakeSource: newFakeSource(t)}
+	src.rows = sidebarAgentRows()
+	a := New(src)
+	parent := "codex:parent"
+	hasBranch := func(a *App) bool {
+		a.sidebarTree()
+		return a.treeCache.timeline.branches[parent] != nil
+	}
+	if !hasBranch(a) {
+		t.Fatal("missing child branch by default")
+	}
+	a.openSettings()
+	a.settings.tab = 1
+	w := ui.NewTester(a.View, 1160, 800)
+	w.Frame()
+	clickAccess(t, w, "开关 · 显示子 Agent")
+	if hasBranch(a) || !src.prefs.Workspace.HideSubagents {
+		t.Fatal("toggle did not hide the child branch and save the preference")
+	}
+	reopened := New(src)
+	if reopened.selected != parent {
+		t.Fatalf("startup selected %q instead of the visible main session", reopened.selected)
+	}
+	if hasBranch(reopened) || len(reopened.treeCache.visible) != 1 || reopened.treeCache.visible[0].Key != parent {
+		t.Fatal("sidebar did not restore the hidden preference")
+	}
+	_, children := familyLinks(reopened.treeCache.visible[0], reopened.sessions)
+	if len(children) != 1 || children[0].Key != "codex:child" {
+		t.Fatal("hiding a child removed it from the main conversation")
+	}
+	w.Frame()
+	clickAccess(t, w, "开关 · 显示子 Agent")
+	if !hasBranch(a) || src.prefs.Workspace.HideSubagents {
+		t.Fatal("toggle did not restore the child branch")
 	}
 }

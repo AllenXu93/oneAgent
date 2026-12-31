@@ -241,15 +241,18 @@ func (m *Manager) Queued(id string) ([]store.QueuedMessage, error) {
 	if err != nil {
 		return nil, err
 	}
-	canSteer := driver.Capabilities().Steer == engine.SteerNative && s.Active != nil
+	caps := driver.Capabilities()
+	canSteer := caps.Steer == engine.SteerNative && s.Active != nil && !s.Active.externalWriter() &&
+		s.Active.Kind != JobCompact && !s.Active.Held
 	items := make([]store.QueuedMessage, 0, len(s.Queue))
 	for _, job := range s.Queue {
 		if job.Kind == JobCompact {
 			continue
 		}
 		items = append(items, store.QueuedMessage{
-			TurnID: job.TurnID, Text: job.Prompt, Steerable: canSteer && job.steerable(s.Active),
-			SeparateTurn: job.SeparateTurn || !job.TurnSpec.steerableWith(s.Active.serviceTier()),
+			TurnID: job.TurnID, Text: job.Prompt, Steerable: canSteer && job.steerable(s.Active, caps.SteerImages),
+			ExternalWriter: s.Active.externalWriter(), HasImages: len(job.Images) > 0,
+			SeparateTurn: job.SeparateTurn || !job.TurnSpec.steerableWith(s.Active.serviceTier(), caps.SteerImages),
 		})
 	}
 	return items, nil
@@ -278,7 +281,10 @@ func (m *Manager) Steer(ctx context.Context, id, turnID string) (SendResult, err
 	if queued == nil {
 		return SendResult{}, fail(ErrInvalid, "turn %s is not queued", turnID)
 	}
-	if !queued.steerable(session.Active) {
+	if session.Active.externalWriter() {
+		return SendResult{ID: id, Mode: "queued", TurnID: turnID}, nil
+	}
+	if !queued.steerable(session.Active, engine.CapabilitiesOf(session.Engine).SteerImages) {
 		if session.Active != nil && queued.ServiceTier != session.Active.serviceTier() {
 			return SendResult{}, fail(ErrInvalid, codexSpeedSteerError)
 		}

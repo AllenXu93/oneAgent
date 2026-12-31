@@ -202,6 +202,9 @@ func claudeStream(ctx context.Context, req Request, sink Sink, prompt any, parse
 	if req.Hold {
 		sink = gate.wrap(sink)
 		held = newClaudeHeld(req.Resume)
+		if req.PromptSuggestions {
+			held.suggestion = make(chan string, 1)
+		}
 		held.input, held.proc, held.closeFn = input, p, closeHeld(writer, p)
 	}
 	actions := newTurnActions(req, sink)
@@ -307,11 +310,18 @@ func claudeStream(ctx context.Context, req Request, sink Sink, prompt any, parse
 		result.NativeID, result.Effort = native, req.Effort
 		done <- result
 	}()
-	steer := func(steerCtx context.Context, text string) error {
+	steer := func(steerCtx context.Context, text string, images []string) error {
 		if req.Adopt != nil && !p.killGroup {
 			return rejectedSteer{ErrInterrupted}
 		}
-		attempted, err := input.send(steerCtx, text)
+		content, err := claudePrompt(Request{Prompt: text, Images: images, RequireImageContent: true})
+		if err != nil {
+			return rejectedSteer{err}
+		}
+		if held != nil {
+			held.markSteered()
+		}
+		attempted, err := input.send(steerCtx, content)
 		if err == nil {
 			return nil
 		}
@@ -323,16 +333,14 @@ func claudeStream(ctx context.Context, req Request, sink Sink, prompt any, parse
 		}
 		return rejectedSteer{err}
 	}
-	turn := &Turn{Steer: steer, Done: done}
+	turn := &Turn{SteerImages: steer, Done: done}
+	turn.Steer = func(ctx context.Context, text string) error { return steer(ctx, text, nil) }
 	if interactive {
 		turn.ReplyAction = actions.reply
 	}
 	if held != nil {
 		turn.Held = held
-		turn.Steer = func(ctx context.Context, text string) error {
-			held.markSteered()
-			return steer(ctx, text)
-		}
+		turn.Suggestion = held
 	}
 	return turn, nil
 }

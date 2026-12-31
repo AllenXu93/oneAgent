@@ -51,7 +51,10 @@ func (codexDriver) Command() string     { return "codex" }
 
 func (codexDriver) Capabilities() Capabilities {
 	return Capabilities{
+		PromptSuggestions: true,
+
 		Steer:        SteerNative,
+		SteerImages:  true,
 		SystemPrompt: true,
 		NoTools:      true,
 		Images:       true,
@@ -486,6 +489,7 @@ func (t *codexTurn) outcome(procErr error) error {
 }
 
 func (d codexDriver) Start(ctx context.Context, req Request, sink Sink) (*Turn, error) {
+	req.Hold = req.Hold || req.PromptSuggestions
 	req, err := checkRequest(d, d.Capabilities(), req)
 	if err != nil {
 		return nil, err
@@ -627,7 +631,7 @@ func startCodex(ctx context.Context, req Request, sink Sink, probeArgs []string,
 		cleanup()
 		done <- t.result(req, p.err)
 	}()
-	steer := func(steerCtx context.Context, text, clientID string) error {
+	steer := func(steerCtx context.Context, text, clientID string, images []string) error {
 		t.mu.Lock()
 		thread, turn, finished := t.threadID, t.turnID, t.status != ""
 		t.mu.Unlock()
@@ -644,19 +648,23 @@ func startCodex(ctx context.Context, req Request, sink Sink, probeArgs []string,
 		}
 		return steerRPCError(rpc.call(steerCtx, "turn/steer", map[string]any{
 			"threadId": thread, "expectedTurnId": turn,
-			"input": codexInput(text, nil), "clientUserMessageId": clientID,
+			"input": codexInput(text, images), "clientUserMessageId": clientID,
 		}, nil))
 	}
 	turn := &Turn{Done: done}
 	if !compact {
-		turn.SteerWithID = steer
-		turn.Steer = func(ctx context.Context, text string) error { return steer(ctx, text, messageID()) }
+		turn.SteerWithID = func(ctx context.Context, text, id string) error { return steer(ctx, text, id, nil) }
+		turn.Steer = func(ctx context.Context, text string) error { return steer(ctx, text, messageID(), nil) }
+		turn.SteerImages = func(ctx context.Context, text string, images []string) error {
+			return steer(ctx, text, messageID(), images)
+		}
 	}
 	if interactive != nil {
 		turn.ReplyAction = actions.reply
 	}
 	if held != nil {
 		turn.Held = held
+		turn.Suggestion = held
 	}
 	return turn, nil
 }
@@ -682,7 +690,7 @@ func (t *codexTurn) result(req Request, procErr error) Result {
 func (t *codexTurn) begin(ctx context.Context, rpc *rpcConn, req Request, noToolsModels map[string]bool) error {
 	ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()
-	if err := initializeCodex(ctx, rpc, req.Interactive && !t.compact && !req.NoTools); err != nil {
+	if err := initializeCodex(ctx, rpc, (req.Interactive || req.PromptSuggestions) && !t.compact && !req.NoTools); err != nil {
 		return err
 	}
 	params := map[string]any{"cwd": req.CWD, "approvalPolicy": "never", "sandbox": "workspace-write"}

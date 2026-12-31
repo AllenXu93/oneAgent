@@ -203,6 +203,8 @@ type SessionMeta struct {
 	CodexOpenTurnID string `json:"codex_open_turn_id,omitempty"`
 	// CodexAutomationTurn identifies a scheduled native turn that may have no prompt.
 	CodexAutomationTurn bool `json:"codex_automation_turn,omitempty"`
+	// CodexAutomationID pairs a scheduled reply with its request across batches.
+	CodexAutomationID string `json:"codex_automation_id,omitempty"`
 	// CodexUserRow is the identity information from the line just parsed.
 	CodexUserRow CodexUserRow `json:"-"`
 	// CodexPrompt preserves the position of a user row across collector batches.

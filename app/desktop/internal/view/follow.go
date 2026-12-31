@@ -215,6 +215,9 @@ func (a *App) readOpenTranscript(ctx context.Context, key string) {
 }
 
 func (a *App) setSelected(key string) {
+	if a.suggestion != nil && a.suggestion.key != key {
+		a.dismissSuggestion()
+	}
 	a.selMu.Lock()
 	a.selKey = key
 	a.selMu.Unlock()

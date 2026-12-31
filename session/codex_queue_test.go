@@ -133,6 +133,21 @@ func TestCodexNativeQueueOnWriterConflict(t *testing.T) {
 					t.Fatalf("external running turn = %+v, %v", turn, err)
 				}
 				if action == "recover" {
+					waiting, err := h.manager.Send(ctx, SendParams{ID: started.ID, QueueOnly: true, Turn: TurnSpec{Prompt: "wait", Images: []string{img}}})
+					if err != nil || waiting.Mode != "queued" {
+						t.Fatalf("queue: %+v %v", waiting, err)
+					}
+					items, err := h.manager.Queued(started.ID)
+					if err != nil || len(items) != 1 || items[0].Steerable || !items[0].ExternalWriter || !items[0].HasImages {
+						t.Fatalf("external queue: %+v %v", items, err)
+					}
+					got, err := h.manager.Steer(ctx, started.ID, waiting.TurnID)
+					if err != nil || got.Mode != "queued" || got.TurnID != waiting.TurnID || strings.Contains(h.calls(), "turn/steer ") {
+						t.Fatalf("external steer: %+v %v", got, err)
+					}
+					if err := h.manager.RemoveQueued(ctx, started.ID, waiting.TurnID); err != nil {
+						t.Fatal(err)
+					}
 					deadline := time.Now().Add(2 * time.Second)
 					for {
 						var thinking, toolResult bool
@@ -326,5 +341,124 @@ func TestCodexWaitsForWriterWithExplicitServiceTier(t *testing.T) {
 	if calls := h.calls(); !strings.Contains(calls, "turn/start thread=thr-1 effort= tier=priority") ||
 		strings.Contains(calls, "thread/queue/add thread=") {
 		t.Fatalf("expected the requested tier on turn/start after resume: %s", calls)
+	}
+}
+
+func TestCodexSteerImages(t *testing.T) {
+	h := newHarness(t)
+	request := filepath.Join(h.dir, "steer.json")
+	t.Setenv("FAKE_CODEX_STEER_REQUEST", request)
+	ctx := context.Background()
+	started := h.runEngine("codex", testBinary(t), nil, "hang")
+	t.Cleanup(func() { _, _ = h.manager.Stop(ctx, started.ID) })
+	h.waitForText(started.ID, "ready")
+	images := []string{filepath.Join(h.dir, "b.png"), filepath.Join(h.dir, "a.png")}
+	for _, path := range images {
+		if err := os.WriteFile(path, nil, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	sent, err := h.manager.Send(ctx, SendParams{ID: started.ID, QueueOnly: true, Turn: TurnSpec{Prompt: "look", Images: images}})
+	if err != nil || sent.Mode != "queued" {
+		t.Fatalf("queue: %+v %v", sent, err)
+	}
+	items, err := h.manager.Queued(started.ID)
+	if err != nil || len(items) != 1 || !items[0].Steerable || !items[0].HasImages || items[0].SeparateTurn {
+		t.Fatalf("queue: %+v %v", items, err)
+	}
+	result, err := h.manager.Steer(ctx, started.ID, sent.TurnID)
+	if err != nil || result.Mode != "steered" || result.TurnID != started.TurnID {
+		t.Fatalf("steer: %+v %v", result, err)
+	}
+	h.waitFor(started.ID, StatusCompleted)
+	data, err := os.ReadFile(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rpc struct {
+		Params struct {
+			ExpectedTurnID, ThreadID, ClientUserMessageID string
+			Input                                         []struct{ Type, Text, Path string }
+		}
+	}
+	if err := json.Unmarshal(data, &rpc); err != nil {
+		t.Fatal(err)
+	}
+	p := rpc.Params
+	if p.ExpectedTurnID != "turn-1" || p.ThreadID != "thr-1" || p.ClientUserMessageID == "" ||
+		len(p.Input) != 3 || p.Input[0].Text != "look" || p.Input[1].Type != "localImage" || p.Input[1].Path != images[0] ||
+		p.Input[2].Type != "localImage" || p.Input[2].Path != images[1] {
+		t.Fatalf("wrong steer payload: %+v", p)
+	}
+	if got := h.texts(started.ID); len(got) != 4 || got[2] != engine.MessageWithImages("look", images) || got[3] != "steered look" {
+		t.Fatalf("unexpected transcript: %v", got)
+	}
+}
+
+func TestCodexQueuePromptSuggestion(t *testing.T) {
+	for _, mode := range []string{"ready", "unsupported", "stale", "hang", "disabled"} {
+		t.Run(mode, func(t *testing.T) {
+			h := newHarness(t)
+			writer, queue := filepath.Join(h.dir, "writer"), filepath.Join(h.dir, "queue")
+			touch := func(path string) {
+				t.Helper()
+				if err := os.WriteFile(path, nil, 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			t.Setenv("FAKE_CODEX_WRITER", writer)
+			t.Setenv("FAKE_CODEX_NATIVE_QUEUE", queue)
+			t.Setenv("FAKE_CODEX_DRAFT", mode)
+			s := h.runEngine("codex", testBinary(t), nil, "first")
+			defer func() { _, _ = h.manager.Stop(context.Background(), s.ID) }()
+			h.waitFor(s.ID, StatusCompleted)
+			touch(writer)
+			ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+			defer cancel()
+			sent, err := h.manager.Send(ctx, SendParams{ID: s.ID, Turn: TurnSpec{Prompt: "second", PromptSuggestions: mode != "disabled"}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			h.waitForText(s.ID, "已加入 Codex 队列，等待原会话执行。将沿用原会话的设置。")
+			result := make(chan string, 1)
+			go func() { result <- h.manager.PromptSuggestion(ctx, s.ID, sent.TurnID) }()
+			touch(queue + ".start")
+			h.waitForText(s.ID, "Codex 已在原会话开始执行。")
+			touch(queue + ".finish")
+			if mode == "hang" {
+				for !strings.Contains(h.calls(), "turn/start thread=draft-only") {
+					if ctx.Err() != nil {
+						t.Fatalf("draft never began: %s", h.calls())
+					}
+					time.Sleep(10 * time.Millisecond)
+				}
+				h.waitFor(s.ID, StatusCompleted)
+				cancel()
+			}
+			got := <-result
+			want := ""
+			if mode == "ready" {
+				want = "继续验证这次改动"
+			}
+			if got != want || (mode != "hang" && ctx.Err() != nil) {
+				t.Fatalf("got %q, want %q; calls %s", got, want, h.calls())
+			}
+			h.waitFor(s.ID, StatusCompleted)
+			calls := h.calls()
+			if strings.Count(calls, "thread/queue/add ") != 1 || strings.Contains(calls, "thread/sample ") || strings.Count(calls, "turn/start thread=thr-1 ") != 1 {
+				t.Fatalf("replayed or sampled the original: %s", calls)
+			}
+			data, err := os.ReadFile(queue + ".draft")
+			if mode == "unsupported" || mode == "disabled" {
+				if !os.IsNotExist(err) {
+					t.Fatal("unexpected inference")
+				}
+			} else if err != nil || string(data) != `{"assistant":"queued second","user":"second"}` {
+				t.Fatalf("unexpected draft input %s: %v", data, err)
+			}
+			if strings.Contains(strings.Join(h.texts(s.ID), ","), "继续验证这次改动") {
+				t.Fatal("suggestion entered history")
+			}
+		})
 	}
 }

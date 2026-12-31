@@ -149,7 +149,8 @@ type SessionSettings struct {
 
 // TurnSpec is one message and what belongs to its turn alone.
 type TurnSpec struct {
-	Prompt string `json:"prompt"`
+	PromptSuggestions bool   `json:"prompt_suggestions,omitempty"`
+	Prompt            string `json:"prompt"`
 	// Images are for this turn only. The driver must declare the capability.
 	Images []string `json:"images,omitempty"`
 	// Env overrides the session's environment for this turn. A message steered into a

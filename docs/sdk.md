@@ -147,7 +147,7 @@ change := &session.SettingsChange{
 
 ### 4.3 什么时候单独成轮
 
-`TurnSpec.Steerable()` 判断一条消息能不能并进正在跑的轮次。带图片、带轮次 `Env`、带轮次 `Labels`、带 `Deadline` 或 `Finalizer` 的消息都不能并入，会排在当前轮之后单独执行，`SendResult.Mode` 为 `queued`。`SendParams.Change` 非空时也一定单独成轮：正在跑的进程改不了设置。
+`TurnSpec.Steerable()` 在未知驱动能力、使用默认速度时做保守判断。运行中的轮次以 `Manager.Queued` 返回的 `Steerable` 为准。`ExternalWriter` 表示原窗口持有写入权。`HasImages` 表示队列有图片，快照不暴露文件路径。支持 `SteerImages` 的 Codex 和 Claude Code 驱动可以将图片随文字一起加入本轮。单轮环境、标签、截止时间、终结器以及会改变当前进程设置的消息仍需排队。
 
 ### 4.4 环境变量
 

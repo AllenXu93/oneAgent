@@ -42,6 +42,8 @@ type agyACPState struct {
 }
 
 type agyACPTurn struct {
+	suggestions *acpSuggestions
+
 	sink  Sink
 	req   Request
 	mu    sync.Mutex
@@ -77,7 +79,8 @@ type agyACPTurn struct {
 func startAgyACP(ctx context.Context, req Request, sink Sink) (*Turn, error) {
 	sink = sink.withDefaults()
 	t := &agyACPTurn{
-		sink: sink, req: req, done: make(chan struct{}), tools: map[string]string{},
+		suggestions: newACPSuggestions(req),
+		sink:        sink, req: req, done: make(chan struct{}), tools: map[string]string{},
 		replies: map[int64]Result{}, refused: map[int64]bool{}, warningAt: -1,
 	}
 	if req.Adopt != nil {
@@ -139,6 +142,10 @@ func startAgyACP(ctx context.Context, req Request, sink Sink) (*Turn, error) {
 		defer actions.close()
 		select {
 		case <-t.done:
+			if t.suggestions != nil {
+				done <- t.result
+				return
+			}
 			_ = rpc.stdin.Close()
 			select {
 			case <-p.done:
@@ -161,6 +168,7 @@ func startAgyACP(ctx context.Context, req Request, sink Sink) (*Turn, error) {
 	turn := &Turn{Done: done, Steer: func(ctx context.Context, text string) error {
 		return t.steer(ctx, rpc, text)
 	}}
+	t.suggestions.attach(turn, rpc)
 	if interactive {
 		turn.ReplyAction = actions.reply
 	}
@@ -180,7 +188,7 @@ func (t *agyACPTurn) begin(ctx context.Context, rpc *rpcConn) error {
 	defer cancel()
 	var init acpInitialization
 	err := rpc.call(setup, "initialize", map[string]any{
-		"protocolVersion": 1, "clientCapabilities": map[string]any{},
+		"protocolVersion": 1, "clientCapabilities": t.suggestions.capabilities(),
 		"clientInfo": map[string]string{"name": "oneagent", "version": "1"},
 	}, &init)
 	if err != nil || init.Version != 1 {
@@ -430,6 +438,8 @@ func (t *agyACPTurn) notify(method string, params, raw json.RawMessage) {
 	var message struct {
 		Session string `json:"sessionId"`
 		Update  struct {
+			Suggestions json.RawMessage `json:"suggestions"`
+
 			Type    string          `json:"sessionUpdate"`
 			Content json.RawMessage `json:"content"`
 			Call    string          `json:"toolCallId"`
@@ -447,6 +457,11 @@ func (t *agyACPTurn) notify(method string, params, raw json.RawMessage) {
 	}
 	update := message.Update
 	t.mu.Lock()
+	if message.Update.Type == "prompt_suggestions_update" && message.Session == t.state.Session && t.active != 0 {
+		t.mu.Unlock()
+		t.suggestions.update(message.Update.Suggestions)
+		return
+	}
 	if message.Session != t.state.Session || t.active == 0 || t.ended {
 		t.mu.Unlock()
 		return

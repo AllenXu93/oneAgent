@@ -32,6 +32,8 @@ func (agyDriver) Command() string     { return "agy" }
 // not be a system prompt. Only the tool-less agent file below can carry one.
 func (agyDriver) Capabilities() Capabilities {
 	return Capabilities{
+		PromptSuggestions: true,
+
 		Steer:       SteerNative,
 		Fork:        true,
 		NoTools:     true,

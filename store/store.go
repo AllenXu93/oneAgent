@@ -640,10 +640,12 @@ type Transcript struct {
 
 // QueuedMessage is the part of a waiting turn a client needs to display.
 type QueuedMessage struct {
-	TurnID       string `json:"turn_id"`
-	Text         string `json:"text"`
-	Steerable    bool   `json:"steerable"`
-	SeparateTurn bool   `json:"separate_turn,omitempty"`
+	TurnID         string `json:"turn_id"`
+	Text           string `json:"text"`
+	Steerable      bool   `json:"steerable"`
+	ExternalWriter bool   `json:"external_writer,omitempty"`
+	HasImages      bool   `json:"has_images,omitempty"`
+	SeparateTurn   bool   `json:"separate_turn,omitempty"`
 }
 
 const WorkspaceRulesKind = "workspace-rules"

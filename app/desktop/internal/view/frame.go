@@ -19,6 +19,9 @@ func (a *App) View(c *ui.Context) {
 		// with go posted since the last frame, so this one reads it.
 		a.drainMain()
 	}
+	if p := a.suggestion; p != nil && !a.suggestionEligible(p.key) {
+		a.dismissSuggestion()
+	}
 	// The window's own palette, applied on every frame so a change of the
 	// appearance or the chosen skin shows at once. Prose gets the theme one
 	// size up.

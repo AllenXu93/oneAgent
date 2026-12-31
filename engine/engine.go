@@ -47,6 +47,11 @@ const (
 
 // Event kinds a host may render differently.
 const (
+	// Scheduled messages carry the task name in Summary. A task's instructions
+	// are a notice so they never become user input or a new turn boundary.
+	NoticeScheduledTask = "scheduled_task"
+	AssistantUpdate     = "scheduled_update"
+	AssistantNoUpdate   = "scheduled_no_update"
 	// NoticeWriterBusy marks a message waiting for Codex to release its writer.
 	NoticeWriterBusy = "writer_busy"
 	// UserSteer is a user message delivered inside the current turn.
@@ -245,7 +250,8 @@ type Request struct {
 	// Hold keeps the CLI alive after the turn's result, with Turn.Held as the way to
 	// reach it. It needs attached mode and a driver that declares Compact, and refuses
 	// NoTools and Fork.
-	Hold bool
+	Hold              bool
+	PromptSuggestions bool // opt in at launch, including on a native queue handoff
 	// Degrade lets a driver without system prompts or images approximate them instead
 	// of refusing. A system prompt becomes a [system] block at the front of the prompt,
 	// on a new native session only, and images become a list of their paths at the end.
@@ -309,11 +315,16 @@ type Result struct {
 type Turn struct {
 	ReplyAction func(string, ActionReply) error
 	Steer       func(context.Context, string) error
+	// SteerImages delivers the complete message, including ordered image paths.
+	SteerImages func(context.Context, string, []string) error
 	// SteerWithID lets the caller correlate a steer with the engine's transcript.
 	// Steer is used when the engine does not accept a client message ID.
 	SteerWithID func(context.Context, string, string) error
 	Done        <-chan Result
-	Held        Held // set only when Request.Hold was
+	Held        Held // for a finalizer or a driver that samples on the live writer
+	// Suggestion is independent of writer ownership. When requested the caller
+	// closes it after Done, even if the composer no longer wants the draft.
+	Suggestion PromptSuggester
 }
 
 var (
@@ -461,7 +472,10 @@ const (
 
 // Capabilities declares what a driver can do.
 type Capabilities struct {
+	PromptSuggestions bool `json:"prompt_suggestions,omitempty"` // can offer a draft after a successful turn
+
 	Steer        SteerMode `json:"steer"`
+	SteerImages  bool      `json:"steer_images,omitempty"`
 	Fork         bool      `json:"fork"`
 	ForkAt       bool      `json:"fork_at"` // a fork can start at a chosen native message
 	SystemPrompt bool      `json:"system_prompt"`

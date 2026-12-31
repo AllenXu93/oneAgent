@@ -5,16 +5,21 @@ import "testing"
 // TestSteerReason: a message that belongs to its turn alone says why it
 // cannot join the running one, and a plain message says nothing.
 func TestSteerReason(t *testing.T) {
-	if got := steerReason(0, false, false); got != "" {
+	if got := steerReason("codex", 0, false, false); got != "" {
 		t.Fatalf("plain message reason = %q, want none", got)
 	}
-	if got := steerReason(1, false, false); got == "" {
+	for _, id := range []string{"codex", "claude"} {
+		if got := steerReason(id, 2, false, false); got != "" {
+			t.Fatalf("%s image steer: %q", id, got)
+		}
+	}
+	if got := steerReason("agy", 1, false, false); got == "" {
 		t.Fatal("a picture should need its own turn")
 	}
-	if got := steerReason(0, true, false); got == "" {
+	if got := steerReason("codex", 0, true, false); got == "" {
 		t.Fatal("a model change should need its own turn")
 	}
-	if got := steerReason(0, false, true); got == "" {
+	if got := steerReason("codex", 0, false, true); got == "" {
 		t.Fatal("an effort change should need its own turn")
 	}
 }

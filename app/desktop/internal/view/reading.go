@@ -317,9 +317,9 @@ func preserveOpen(old, next *model.Detail) {
 	}
 	type toolState struct{ step, group bool }
 	type turnState struct {
-		open     bool
-		tools    map[string]toolState
-		thinking []bool
+		open, checkOpen, promptOpen bool
+		tools                       map[string]toolState
+		thinking                    []bool
 	}
 	states := make(map[string]*turnState, len(old.Turns))
 	for i, turn := range old.Turns {
@@ -327,7 +327,7 @@ func preserveOpen(old, next *model.Detail) {
 		if key == "" {
 			key = "#" + strconv.Itoa(i)
 		}
-		st := &turnState{open: turn.Open, tools: map[string]toolState{}}
+		st := &turnState{open: turn.Open, checkOpen: turn.CheckOpen, promptOpen: turn.PromptOpen, tools: map[string]toolState{}}
 		for _, block := range turn.Blocks {
 			switch {
 			case block.Kind == model.BlockTool && block.Tool != nil:
@@ -350,7 +350,7 @@ func preserveOpen(old, next *model.Detail) {
 		if st == nil {
 			continue
 		}
-		turn.Open = st.open
+		turn.Open, turn.CheckOpen, turn.PromptOpen = st.open, st.checkOpen, st.promptOpen
 		n := 0
 		for _, block := range turn.Blocks {
 			switch {

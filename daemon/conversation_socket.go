@@ -275,6 +275,20 @@ func (d *daemon) serveConversations(ctx context.Context, service *Conversations,
 		out, err := fleetService.Send(ctx, p)
 		writeFleet(w, out, err)
 	})
+	serveFleet("POST /fleet/prompt-suggestion", func(ctx context.Context, r *http.Request, w http.ResponseWriter) {
+		var p struct {
+			Key    string `json:"key"`
+			TurnID string `json:"turn_id"`
+		}
+		if !decodeRequest(w, r, &p) {
+			return
+		}
+		var suggestion string
+		if route, ok := fleetService.controlRoute(ctx, p.Key); ok && route.kind == fleetManaged {
+			suggestion = fleetService.manager.PromptSuggestion(ctx, route.managed, p.TurnID)
+		}
+		writeFleet(w, suggestion, nil)
+	})
 	serveFleet("POST /fleet/queue", func(ctx context.Context, r *http.Request, w http.ResponseWriter) {
 		var p struct {
 			Key string `json:"key"`

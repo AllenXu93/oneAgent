@@ -98,6 +98,8 @@ func (a *App) sendDraft(text string, steer bool, annotation *draftQuote) bool {
 	prompt := engine.EncodePrompt(s.Engine, composeMessage(quotes, text), images, files)
 
 	req := source.SendRequest{
+		PromptSuggestions: annotation == nil && a.wantSuggestion(s, text),
+
 		Key:    key,
 		Text:   prompt,
 		Images: images,
@@ -125,6 +127,7 @@ func (a *App) sendDraft(text string, steer bool, annotation *draftQuote) bool {
 		// the user retries the same prompt after a missed response.
 		logical := req
 		logical.Queue = false
+		logical.PromptSuggestions = false
 		previous := pending.id
 		req.RequestID = pending.request(logical, images)
 		if req.RequestID != previous {
@@ -148,13 +151,14 @@ func (a *App) sendDraft(text string, steer bool, annotation *draftQuote) bool {
 }
 
 func (a *App) dispatchMessage(s model.Session, msg outgoingMessage, annotation *draftQuote, retry bool) {
+	a.dismissSuggestion()
 	req := msg.req
 	key := req.Key
 	draftKey := a.composerDraftKey()
 	text, quotes, attachments, steer := msg.text, msg.quotes, msg.attachments, msg.steer
 	startWatch := !a.sending[key]
 	working := s.Active || a.sending[key] || len(a.pendings(key)) > 0
-	reason := steerReason(len(req.Images), req.Model != "", req.Effort != "")
+	reason := steerReason(s.Engine, len(req.Images), req.Model != "", req.Effort != "")
 	steerable := reason == "" && req.ServiceTier == ""
 	a.inflight[key] = true
 	a.sending[key] = true
@@ -413,6 +417,9 @@ func (a *App) dispatchMessage(s model.Session, msg outgoingMessage, annotation *
 			}
 			if a.selected == result.Key {
 				a.receipt = receipt
+				if req.PromptSuggestions {
+					a.followSuggestion(result.Key, result.TurnID)
+				}
 				if req.Model != "" {
 					a.sessionModel = req.Model
 				}
@@ -580,15 +587,14 @@ type pendingSend struct {
 	Text        string
 	Quotes      []draftQuote
 	Attachments []string
-	// Steerable says the message can join the running turn. Pictures and a
-	// model or effort change belong to a turn of their own: the running
-	// process was started without them. SteerReason says why when it cannot,
-	// so the row can explain itself.
-	Steerable   bool
-	SteerReason string
-	ServiceTier string
-	Uneditable  bool
-	sending     *echoMessage
+	// SteerReason describes message restrictions. ExternalWriter is temporary
+	// and changes independently as the queue moves on to another turn.
+	ExternalWriter bool
+	Steerable      bool
+	SteerReason    string
+	ServiceTier    string
+	Uneditable     bool
+	sending        *echoMessage
 }
 
 const speedSteerReason = "切换 Fast / 标准速度的消息需要单独一轮"
@@ -632,10 +638,10 @@ func steerPrompt(p pendingSend) string {
 
 // steerReason says why a message cannot join the turn that is running; an
 // empty reason means it can.
-func steerReason(images int, modelChanged, effortChanged bool) string {
+func steerReason(engineID string, images int, modelChanged, effortChanged bool) string {
 	switch {
-	case images > 0:
-		return "带图片的消息需要单独一轮"
+	case images > 0 && !engine.CapabilitiesOf(engineID).SteerImages:
+		return "这个 Agent 的图片消息需要单独一轮"
 	case modelChanged:
 		return "改模型后的第一条消息需要单独一轮"
 	case effortChanged:
@@ -831,13 +837,18 @@ func (a *App) steerPending(p pendingSend) bool {
 			case result.Mode == "steered":
 				a.receipt = "已加入本轮"
 				a.removePending(p.TurnID)
+				if s, ok := a.session(p.Key); ok && a.wantSuggestion(s, p.Text) {
+					a.followSuggestion(p.Key, result.TurnID)
+				}
 				// The queue row goes at once, but the transcript only gains
 				// the message on the next poll, inside the running turn.
 				// Keep it on screen until it lands, so steering does not look
 				// like the message was lost.
-				if _, busy := a.echo[p.Key]; !busy && result.TurnID != "" {
+				// Restored rows may contain images whose paths are unavailable locally.
+				if _, busy := a.echo[p.Key]; !busy && result.TurnID != "" && !p.Uneditable {
+					images, _ := splitAttachments(p.Attachments)
 					a.echo[p.Key] = echoMessage{
-						Text: steerPrompt(p), At: time.Now(),
+						Text: steerPrompt(p), Images: images, At: time.Now(),
 						Accepted: true, TurnID: result.TurnID, Steered: true,
 						Before: before,
 					}
@@ -851,7 +862,7 @@ func (a *App) steerPending(p pendingSend) bool {
 				// Nothing took the message mid-turn: the turn just ended,
 				// or the CLI refused the input. It keeps its own turn,
 				// which starts next.
-				a.receipt = "未能加入本轮，消息仍按原顺序排队"
+				a.receipt = "已保留在队列中，将按原顺序发送"
 			default:
 				a.receipt = receiptLabel(result.Mode)
 				a.sendErr = "没有加入本轮，消息仍在队列"
@@ -870,7 +881,13 @@ func (a *App) steerPending(p pendingSend) bool {
 // again. The queue is the engine's, so taking it back is a real removal; a
 // message that already started reports that instead.
 func (a *App) editPending(p pendingSend) {
-	if p.TurnID == "" || p.awaitingReceipt() || p.Uneditable || a.pendingBusy == p.TurnID || a.steering == p.TurnID {
+	a.takeBackPending(p, nil)
+}
+
+// Transfer only after the worker confirms removal. If the turn already
+// started, leave the clipboard and the user's active window untouched.
+func (a *App) takeBackPending(p pendingSend, transfer func()) {
+	if p.TurnID == "" || p.awaitingReceipt() || p.Uneditable || a.pendingBusy != "" || a.steering != "" {
 		return
 	}
 	a.pendingBusy = p.TurnID
@@ -886,11 +903,15 @@ func (a *App) editPending(p pendingSend) {
 				a.pendingBusy = ""
 			}
 			if err != nil {
-				a.sendErr = "编辑排队消息失败: " + err.Error()
+				a.sendErr = "取回排队消息失败: " + err.Error()
 			} else {
 				a.removePending(p.TurnID)
 				a.restorePending(p.Key, []pendingSend{p})
 				a.receipt = "已取回排队消息，修改后可重新发送"
+				if transfer != nil && a.selected == p.Key {
+					transfer()
+					a.receipt = "已移出队列并复制，请在 Codex 原对话粘贴发送"
+				}
 			}
 			a.refreshQueued(p.Key)
 			if a.win != nil {
@@ -1221,16 +1242,13 @@ func eventSignature(events []engine.Event) string {
 
 func receiptLabel(mode string) string {
 	switch mode {
-	case "":
+	case "", "started", "done":
+		// The transcript already shows ordinary turn progress.
 		return ""
 	case "queued":
 		return "已排队，本轮结束后运行"
 	case "steered":
 		return "已加入本轮"
-	case "started":
-		return "已开始"
-	case "done":
-		return "已完成"
 	default:
 		return mode
 	}
