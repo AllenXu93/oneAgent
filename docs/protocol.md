@@ -22,6 +22,7 @@
 | `machine` | 机器名，`Ref` 的一部分 |
 | `clis[]` | `{cli, name, installed, path, version, capabilities, error}` |
 | `clis[].capabilities` | 这个 CLI 的驱动能力：steer、fork、能否从某条消息分叉（`fork_at`）、系统提示词、无工具、图片、effort 列表、能否换模型、能否压缩 |
+| `clis[].capabilities.prompt_suggestions` | 可选布尔值。驱动支持在当前轮结束后提供一条临时草稿，取决于本机 CLI 版本 |
 | `clis[].capabilities.native_file_order` | 可选布尔值。为 `true` 时，按原生会话文件顺序合并原生事件。省略时默认为 `false`（`omitempty`） |
 | `clis[].capabilities.native_tool_call_id_missing` | 可选布尔值。为 `true` 时，原生工具事件缺少调用 ID，合并时按工具签名或输出关联。省略时默认为 `false`（`omitempty`） |
 | `clis[].error` | 这个 CLI 采集失败的原因；其他 CLI 照常上报 |

@@ -37,6 +37,7 @@ func TestFleetLocalPlainSendHasOneDurableTurn(t *testing.T) {
 		t.Fatalf("start = %+v %v", started, err)
 	}
 	defer func() { _, _ = f.manager.Stop(ctx, started.ManagedID) }()
+	newRequest.PromptSuggestions = true // Changing a display preference must not resubmit a turn.
 	if replay, err := f.NewSession(ctx, newRequest); err != nil || replay != started {
 		t.Fatalf("create retry = %+v %v, want %+v", replay, err, started)
 	}
@@ -51,6 +52,7 @@ func TestFleetLocalPlainSendHasOneDurableTurn(t *testing.T) {
 	if err != nil || sent.TurnID == "" || sent.TurnID == started.TurnID {
 		t.Fatalf("send = %+v %v", sent, err)
 	}
+	req.PromptSuggestions = true
 	if replay, err := f.Send(ctx, req); err != nil || replay != sent {
 		t.Fatalf("send retry = %+v %v, want %+v", replay, err, sent)
 	}

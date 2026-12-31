@@ -222,6 +222,7 @@ func TestDisplayPreferencesPersistByGroup(t *testing.T) {
 	}
 	p.Appearance = ChatAppearance{FontSize: 16, LineHeight: 1.7, Width: "wide", CodeSize: 14, Monospace: true, ToolboxCollapsed: true}
 	p.Behavior.PreferSteer = true
+	p.Behavior.PromptSuggestions = true
 	p.IslandPrivacy = true
 	if err := first.SetDisplayPreferences(p); err != nil {
 		t.Fatal(err)

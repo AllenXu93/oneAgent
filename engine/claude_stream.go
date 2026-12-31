@@ -202,6 +202,9 @@ func claudeStream(ctx context.Context, req Request, sink Sink, prompt any, parse
 	if req.Hold {
 		sink = gate.wrap(sink)
 		held = newClaudeHeld(req.Resume)
+		if req.PromptSuggestions {
+			held.suggestion = make(chan string, 1)
+		}
 		held.input, held.proc, held.closeFn = input, p, closeHeld(writer, p)
 	}
 	actions := newTurnActions(req, sink)

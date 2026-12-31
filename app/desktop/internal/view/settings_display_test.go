@@ -31,6 +31,10 @@ func TestDisplaySettingsLivePreviewAndReset(t *testing.T) {
 		t.Fatal(err)
 	}
 	w.Frame()
+	clickAccess(t, w, "开关 · 推荐下一句")
+	if !src.prefs.Behavior.PromptSuggestions {
+		t.Fatal("suggestion preference not saved")
+	}
 	clickAccess(t, w, "开关 · 后续消息默认排队")
 	if !src.prefs.Behavior.PreferSteer {
 		t.Fatal("queue preference not saved")

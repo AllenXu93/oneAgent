@@ -82,6 +82,7 @@ type App struct {
 	island        agentIsland
 	board         *agentBoard
 	family        familyCache
+	suggestion    *promptSuggestion
 	switchRows    []model.Session // stable keyboard targets while the session switcher is open
 	// pickOpen names the select whose panel is open; pickQuery is its search
 	// text, and pickIndex the row the keyboard is on. One select opens at a
