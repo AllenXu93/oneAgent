@@ -123,6 +123,9 @@ func TestVisibleRepliesRetryAndExpand(t *testing.T) {
 		draw()
 		draw()
 	}
+	if !w.HasText("重试加载完整回复") {
+		t.Fatal("missing retry at the truncated reply")
+	}
 	s.fail = false
 	click("· 全文加载失败，点击重试")
 	turn := a.detail.Turns[0]
@@ -169,5 +172,38 @@ func TestVisibleRepliesIgnoreLateRead(t *testing.T) {
 	a.applyLoadedTurn(feed, "id:t0", s.turns["id:t0"], nil)
 	if finalReply(a.detail.Turns[0]).Text != "更新的正文" || len(feed.loadedTurns) != 0 {
 		t.Fatal("stale preview read overwrote live text")
+	}
+}
+
+func TestVisibleRepliesWhileDetailKeepsChanging(t *testing.T) {
+	a, s := visibleReplyFixture(t, 2)
+	// The live tail can change on every frame while reading an older turn.
+	w := ui.NewTester(func(c *ui.Context) {
+		a.rebuildSummaryDetail(a.conversationFeed, nil)
+		a.View(c)
+	}, 1120, 760)
+	for i := 0; i < 5; i++ {
+		w.Frame()
+		a.watching.Wait()
+	}
+	if s.calls["id:t0"] != 1 || !w.HasText("末尾t0") {
+		t.Fatalf("continuous detail refresh left a preview on screen, reads %v", s.calls)
+	}
+}
+
+func TestVisibleRepliesAlreadyComplete(t *testing.T) {
+	a, s := visibleReplyFixture(t, 2)
+	full := s.turns["id:t0"]
+	text := strings.Repeat("长", 3730) + "末尾"
+	b := finalReply(full)
+	b.Text, b.Parts[0].Text = text, text
+	rows := turnview.SummarizePage([]*model.Turn{full, s.turns["id:t1"]}, true, 512<<10)
+	a.applySummaryWindow(a.conversationFeed, source.SummaryWindow{Turns: rows})
+	w := ui.NewTester(a.View, 1120, 760)
+	w.Frame()
+	a.watching.Wait()
+	w.Frame()
+	if !w.HasText("末尾") || w.HasText("加载完整回复") || len(s.calls) != 0 || a.detail.Turns[0].Open {
+		t.Fatalf("full reply should arrive without opening the trace or re-reading the turn, calls %v", s.calls)
 	}
 }

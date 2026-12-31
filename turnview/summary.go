@@ -94,49 +94,65 @@ func SummaryTurn(v TurnView) *Turn {
 
 // Summarize folds built turns into their summaries, keeping transcript order.
 func Summarize(turns []*Turn) []TurnView {
-	return summarize(turns, false)
+	return SummarizePage(turns, false, 0)
 }
 
 // SummarizeWithLatestReply keeps the first page's newest reply complete,
 // including when a newer turn is still waiting for its first reply.
 func SummarizeWithLatestReply(turns []*Turn) []TurnView {
-	return summarize(turns, true)
+	return SummarizePage(turns, true, 0)
 }
 
-func summarize(turns []*Turn, fullLatest bool) []TurnView {
-	latest := -1
-	if fullLatest {
-		for i := len(turns) - 1; i >= 0; i-- {
-			if turns[i] == nil {
-				continue
-			}
-			for _, block := range turns[i].Blocks {
-				if block.Kind == BlockAssistant && (strings.TrimSpace(blockText(block)) != "" || ImageOnly(block)) {
-					latest = i
-					break
-				}
-			}
-			if latest >= 0 {
-				break
-			}
+// SummarizePage spends replyBytes on whole final answers, newest first.
+// The first page always keeps its latest answer, even with a zero budget.
+// Tool logs and intermediate replies stay folded in either case.
+func SummarizePage(turns []*Turn, keepLatest bool, replyBytes int) []TurnView {
+	out := make([]TurnView, 0, len(turns))
+	for _, t := range turns {
+		if t != nil {
+			out = append(out, view(t))
 		}
 	}
-	out := make([]TurnView, 0, len(turns))
-	for i, t := range turns {
-		if t == nil {
+	for i := len(out) - 1; i >= 0; i-- {
+		row := &out[i]
+		if row.Reply == "" && len(row.ReplyParts) == 0 {
 			continue
 		}
-		out = append(out, view(t, i == latest))
+		if keepLatest {
+			keepLatest = false
+			continue
+		}
+		size := len(row.Reply)
+		for _, part := range row.ReplyParts {
+			size += len(part.Text)
+		}
+		if size <= replyBytes {
+			replyBytes -= size
+		} else {
+			row.previewReply()
+		}
 	}
 	return out
 }
 
 // View is one turn's summary.
 func View(t *Turn) TurnView {
-	return view(t, false)
+	row := view(t)
+	row.previewReply()
+	return row
 }
 
-func view(t *Turn, fullReply bool) TurnView {
+func (v *TurnView) previewReply() {
+	if v.Reply == "" {
+		return
+	}
+	text := strings.TrimSpace(v.Reply)
+	v.Reply = preview(text)
+	v.ReplyTruncated = v.Reply != text
+	v.ReplyParts = previewParts(v.ReplyParts)
+}
+
+func view(t *Turn) TurnView {
 	v := TurnView{
 		Scheduled: t.Scheduled,
 		Key:       t.Key,
@@ -169,17 +185,11 @@ func view(t *Turn, fullReply bool) TurnView {
 			}
 			reply = b
 			v.ReplyFork = nil
-			v.ReplyTruncated = false
 			v.ReplyNativeID, v.ReplyMessageID = "", ""
 			if text := blockText(b); strings.TrimSpace(text) != "" {
 				// The preview is the start of the final reply, so it stays
 				// still while the reply streams.
 				v.Reply, v.ReplyParts = text, b.Parts
-				if !fullReply {
-					v.Reply = preview(text)
-					v.ReplyTruncated = v.Reply != strings.TrimSpace(text)
-					v.ReplyParts = previewParts(b.Parts)
-				}
 				if !b.Streaming {
 					v.ReplyFork = b.Fork
 					v.ReplyNativeID, v.ReplyMessageID = b.NativeID, b.MessageID

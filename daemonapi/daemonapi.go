@@ -46,6 +46,8 @@ type ConversationRead struct {
 	Raw    bool         `json:"raw,omitempty"`
 	// Published lets a desktop summary use the same durable journal as its live follow.
 	Published bool `json:"published,omitempty"`
+	// IncludeReplies requests complete final answers within the summary page budget.
+	IncludeReplies bool `json:"include_replies,omitempty"`
 	// TurnKey names the turn a ViewTurn read returns. It accepts the summary's
 	// Key ("id:<turn id>"), the turn's own ID, or the same ID with the prefix.
 	TurnKey string         `json:"turn_key,omitempty"`

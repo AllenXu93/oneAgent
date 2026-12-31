@@ -166,3 +166,24 @@ func TestSummaryKeepsSteersAroundLatestReply(t *testing.T) {
 		t.Fatalf("missing or displaced prompt: %+v", blocks)
 	}
 }
+
+func TestSummaryPageCompleteRepliesWithinBudget(t *testing.T) {
+	reply := strings.Repeat("段落\n", 120)
+	parts := []engine.MessagePart{{Type: "text", Text: reply}, {Type: "image", AttachmentID: "image"}}
+	turns := []*Turn{
+		{ID: "first", Blocks: []*Block{{Kind: BlockAssistant, Text: reply}}},
+		{ID: "second", Blocks: []*Block{{Kind: BlockTool}, {Kind: BlockAssistant, Text: reply, Parts: parts}}},
+		{ID: "third", Blocks: []*Block{{Kind: BlockAssistant, Text: reply}}},
+		{ID: "waiting", Blocks: []*Block{{Kind: BlockUser, Text: "下一轮"}}},
+	}
+	page := SummarizePage(turns, true, len(reply)*2)
+	if !page[0].ReplyTruncated || page[1].ReplyTruncated || page[1].Reply != reply || page[1].Tools != 1 ||
+		len(page[1].ReplyParts) != 2 || page[1].ReplyParts[0].Text != reply || page[1].ReplyParts[1] != parts[1] ||
+		page[2].Reply != reply || page[2].ReplyTruncated {
+		t.Fatal("expected two complete replies with ordered parts")
+	}
+	older := SummarizePage(turns, false, len(reply)*2)
+	if older[0].Reply != reply || !older[1].ReplyTruncated || older[2].Reply != reply || parts[0].Text != reply {
+		t.Fatal("an oversized reply should not starve smaller replies or mutate the turn")
+	}
+}

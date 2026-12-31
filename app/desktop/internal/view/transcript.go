@@ -775,6 +775,7 @@ func (a *App) block(c *ui.Context, v transcriptView, b *model.Block) {
 	t := c.Theme()
 	switch b.Kind {
 	case model.BlockUser:
+		defer userMarkdown(v.md)()
 		// The prompt is a tinted bubble on the right. Pictures take the
 		// place of the paths the CLI records for them, and the message's
 		// actions sit under it.
@@ -820,6 +821,19 @@ func (a *App) block(c *ui.Context, v transcriptView, b *model.Block) {
 					ui.Text(c, "生成中…").FontSize(10).TextColor(t.TextMuted).Padding(2, 0)
 					a.messageAnnotations(c, annotationAnchor(v, b), selected, b.Text)
 				})
+			} else if feed := a.conversationFeed; v.turn.Summary && feed != nil && feed.key == v.detail.Session.Key && feed.replyPreviews[v.turn.Key] != nil && b == finalReply(v.turn) {
+				// Never offer copy or branch on a partial answer. The entry point
+				// stays next to the cutoff even if its header is above the viewport.
+				label := "加载完整回复"
+				busy := feed.loadingTurns[v.turn.Key]
+				if busy {
+					label = "正在加载完整回复…"
+				} else if feed.turnErrors[v.turn.Key] != "" {
+					label = "重试加载完整回复"
+				}
+				if ui.Button(c, label).AlignSelf(ui.Start).Disabled(busy).FontSize(12).Clicked() {
+					a.loadSummaryTurn(feed.key, v.turn)
+				}
 			} else {
 				a.messageMeta(c, v, b, "", false, b.Text, selected)
 			}

@@ -133,10 +133,10 @@ func (a *App) composerBar(c *ui.Context, attachmentActions, controls, actions fu
 		// Give the selectors their own line, and keep the actions at
 		// the bottom without spending a whole row on the send arrow.
 		row().Wrap().Children(controls)
-		row().Wrap().Children(func() {
+		row().Gap(3).Wrap().Children(func() {
 			attachmentActions()
 			ui.Spacer(c)
-			actions()
+			ui.Row(c).AlignItems(ui.Center).Gap(6).Shrink(0).Children(actions)
 		})
 	case stacked:
 		row().Children(attachmentActions)
@@ -348,6 +348,7 @@ func (a *App) composer(c *ui.Context) {
 				a.watchPanel(c, ta)
 			}
 
+			markdownButton := a.markdownTools(c, ta, &a.draft)
 			hasDraft := strings.TrimSpace(a.draft) != "" || !preparing && (len(a.quotes) > 0 || len(a.attachments) > 0)
 			canSend := !inflight && hasDraft
 			if preparing {
@@ -357,6 +358,7 @@ func (a *App) composer(c *ui.Context) {
 			attachmentActions := func() {
 				a.attachButton(c)
 				a.pasteImageButton(c)
+				markdownButton()
 				if !preparing {
 					a.conversationActions(c, s)
 				}

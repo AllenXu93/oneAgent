@@ -529,7 +529,7 @@ func (s *Conversations) readPublishedSummary(ctx context.Context, c session.Conv
 		return t, false, err
 	}
 	model, effort := s.modelEffort(ctx, c)
-	key := conversationPageKey{id: c.ID, tail: p.Tail, summary: true}
+	key := conversationPageKey{id: c.ID, tail: p.Tail, summary: true, includeReplies: p.IncludeReplies}
 	version := conversationPageVersion{journal: journal, status: t.Status, turnID: t.TurnID, model: model, effort: effort}
 	if page, ok := s.cache.get(key, version); ok {
 		return page, true, nil
@@ -568,11 +568,12 @@ func (s *Conversations) foldPage(ctx context.Context, c session.Conversation, t 
 	turnview.AttachForkActions(engineName, turns, t.Status == store.StatusInProgress)
 	switch view {
 	case session.ViewSummary:
-		if p.Before == 0 {
-			t.Turns = turnview.SummarizeWithLatestReply(turns)
-		} else {
-			t.Turns = turnview.Summarize(turns)
+		// Keep room for prompts and row metadata in the first-page cache.
+		budget := 0
+		if p.IncludeReplies {
+			budget = conversationCachePageBytes / 2
 		}
+		t.Turns = turnview.SummarizePage(turns, p.Before == 0, budget)
 	case session.ViewTurn:
 		turn := turnview.Find(turns, p.TurnKey)
 		if turn == nil || t.HasEarlier {

@@ -18,9 +18,10 @@ const (
 )
 
 type conversationPageKey struct {
-	id      string
-	tail    int
-	summary bool
+	id             string
+	tail           int
+	summary        bool
+	includeReplies bool
 }
 
 type conversationPageVersion struct {

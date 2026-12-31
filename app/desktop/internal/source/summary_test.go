@@ -20,11 +20,11 @@ func TestReadSummaryAsksForFoldedRows(t *testing.T) {
 	}}
 	s := &Sessions{conversations: d}
 
-	page, err := s.ReadSummary(context.Background(), "m:a", 7, 4000)
+	page, err := s.ReadSummary(context.Background(), "m:a", 7, 4000, true)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if d.readReq.View != session.ViewSummary || d.readReq.Before != 7 || d.readReq.Tail != 4000 {
+	if !d.readReq.IncludeReplies || !d.readReq.Published || d.readReq.View != session.ViewSummary || d.readReq.Before != 7 || d.readReq.Tail != 4000 {
 		t.Fatalf("request = %+v, want a folded page before 7", d.readReq)
 	}
 	if len(page.Turns) != 1 || page.Previous != 42 || !page.HasEarlier || page.Status != "completed" {
@@ -41,7 +41,7 @@ func TestReadSummaryRejectsRawEvents(t *testing.T) {
 	}}
 	s := &Sessions{conversations: d}
 
-	if _, err := s.ReadSummary(context.Background(), "m:a", 0, 4000); err == nil {
+	if _, err := s.ReadSummary(context.Background(), "m:a", 0, 4000, false); err == nil {
 		t.Fatal("a raw answer was accepted as a summary")
 	}
 }
@@ -56,7 +56,7 @@ func TestReadTurnAsksForOneTurn(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if d.readReq.View != session.ViewTurn || d.readReq.TurnKey != "id:t1" {
+	if !d.readReq.Published || d.readReq.View != session.ViewTurn || d.readReq.TurnKey != "id:t1" {
 		t.Fatalf("request = %+v, want one turn", d.readReq)
 	}
 	if turn != want {

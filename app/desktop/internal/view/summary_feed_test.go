@@ -19,7 +19,7 @@ type summarySourceFake struct {
 	turnKeys []string
 }
 
-func (f *summarySourceFake) ReadSummary(context.Context, string, int64, int) (source.SummaryWindow, error) {
+func (f *summarySourceFake) ReadSummary(context.Context, string, int64, int, bool) (source.SummaryWindow, error) {
 	return f.summary, nil
 }
 
