@@ -50,6 +50,7 @@ type filePanel struct {
 	listSplitWidth  float32
 	listLastWidth   float32
 	listCollapsed   bool
+	expanded        bool
 	revealPath      string
 	revealPending   bool
 	filesDetail     *model.Detail

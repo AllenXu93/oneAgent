@@ -113,7 +113,7 @@ func TestSessionTabsCompactAndRemoval(t *testing.T) {
 	if a.tabs.preview == nil || !a.sidebarCollapsed {
 		t.Fatal("narrow split failed")
 	}
-	send, ok := w.Access("发送")
+	send, ok := w.AccessByRole(ui.RoleButton, "排队")
 	if !ok || send.Bounds.X+send.Bounds.W > a.tabs.mainWidth {
 		t.Fatalf("send button outside left pane: %+v %v", send.Bounds, a.tabs.mainWidth)
 	}

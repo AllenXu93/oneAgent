@@ -17,6 +17,8 @@ const (
 )
 
 type sessionToolbox struct {
+	reserved                             float32
+	docked                               bool
 	changesFolded, filesFolded           bool
 	native                               *nativeContext
 	sampleAt                             time.Time
@@ -150,7 +152,7 @@ func (a *App) toolboxButton(c *ui.Context) {
 		tip = fmt.Sprintf("最近一次调用 · %d tokens · 窗口上限未知", used)
 	}
 	collapsed := a.display.Appearance.ToolboxCollapsed
-	anchor := toolboxAnchor(c, "会话工具箱", text, tip, color, fraction, collapsed, b.open, used > 0 || limit > 0)
+	anchor := toolboxAnchor(c, "会话工具箱", text, tip, color, fraction, b.docked, b.open, used > 0 || limit > 0)
 	if anchor.Clicked() {
 		b.open = !b.open
 		b.scroll[boxFiles] = ui.ScrollState{}

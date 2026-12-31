@@ -18,17 +18,19 @@ type sessionTerminal struct {
 	cwd    string
 	remote bool
 	attach bool
+	hidden bool
+	other  *sessionTerminal // The other kind, if started, remains connected.
 	cancel context.CancelFunc
 	term   *terminal.Terminal
 	err    error
 }
 
-// toggleTerminal is the keyboard and test path: close the open pane, or open
+// toggleTerminal changes visibility without closing the connection, or opens
 // the session's default terminal — a shell in its directory locally, the CLI
 // attach remotely, where a plain shell is not available.
 func (a *App) toggleTerminal() {
-	if a.terminals[a.selected] != nil {
-		a.closeTerminal(a.selected)
+	if pane := a.terminals[a.selected]; pane != nil {
+		pane.hidden = !pane.hidden
 		return
 	}
 	kind := "shell"
@@ -42,11 +44,23 @@ func (a *App) toggleTerminal() {
 // session's directory, "attach" hands the terminal to the session's own CLI.
 func (a *App) openTerminal(kind string) {
 	key, s := a.selected, a.detail.Session
-	if a.terminals[key] != nil {
-		a.closeTerminal(key)
+	prev := a.terminals[key]
+	attach := kind == "attach"
+	if prev != nil {
+		if prev.attach == attach {
+			prev.hidden = false
+			return
+		}
+		prev.hidden = true
+		if saved := prev.other; saved != nil {
+			prev.other = nil
+			saved.other, saved.hidden = prev, false
+			a.terminals[key] = saved
+			return
+		}
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	pane := &sessionTerminal{cwd: s.CWD, remote: s.Remote, attach: kind == "attach", cancel: cancel}
+	pane := &sessionTerminal{cwd: s.CWD, remote: s.Remote, attach: attach, other: prev, cancel: cancel}
 	if a.terminals == nil {
 		a.terminals = map[string]*sessionTerminal{}
 	}
@@ -59,7 +73,7 @@ func (a *App) openTerminal(kind string) {
 			context.AfterFunc(ctx, func() { _ = term.Close() })
 		}
 		a.onMain(func() {
-			if a.terminals[key] == pane {
+			if active := a.terminals[key]; active != nil && (active == pane || active.other == pane) {
 				pane.term, pane.err = term, err
 			}
 		})
@@ -112,14 +126,14 @@ func (a *App) startTerminal(ctx context.Context, key string, pane *sessionTermin
 func (a *App) terminalPanel(c *ui.Context) {
 	key := a.selected
 	pane := a.terminals[key]
-	if pane == nil {
+	if pane == nil || pane.hidden {
 		return
 	}
 	t := c.Theme()
 	_, height := c.Size()
 	ui.Column(c).FillWidth().Height(min(244, height*0.32)).Shrink(0).Clip().Background(t.Surface).Children(func() {
 		panelIcon := func(mark *ui.SVG, tip string, onClick func()) {
-			btn := ui.Row(c).Size(22, 22).Justify(ui.Center).AlignItems(ui.Center).
+			btn := ui.ButtonBase(c).Role(ui.RoleButton).Tooltip(tip).Size(26, 26).Justify(ui.Center).AlignItems(ui.Center).
 				Radius(6).Label(tip)
 			if btn.Hovered() {
 				btn.Background(t.SurfaceHover)
@@ -134,6 +148,12 @@ func (a *App) terminalPanel(c *ui.Context) {
 		// A thin strip of the pane's actions, separated from the conversation
 		// by a hairline; the terminal itself needs no title.
 		ui.Row(c).FillWidth().Justify(ui.End).AlignItems(ui.Center).Gap(4).Padding(3, 8).Children(func() {
+			title := "目录终端"
+			if pane.attach {
+				title = "接管 CLI"
+			}
+			ui.Text(c, title).FontSize(11.5).TextColor(t.TextMuted).Tooltip(pane.cwd)
+			ui.Spacer(c)
 			panelIcon(externalMark, "在外部终端打开", func() {
 				if pane.attach {
 					a.openExternalTerminal()
@@ -141,12 +161,13 @@ func (a *App) terminalPanel(c *ui.Context) {
 					a.openExternalShell(pane.cwd)
 				}
 			})
+			panelIcon(chevronDownMark, "隐藏终端", func() { pane.hidden = true })
 			panelIcon(xMark, "关闭终端", func() {
 				a.closeTerminal(key)
 			})
 		})
 		ui.Divider(c)
-		if a.terminals[key] != pane {
+		if a.terminals[key] != pane || pane.hidden {
 			return
 		}
 		switch {
@@ -188,12 +209,21 @@ func (a *App) openExternalShell(cwd string) {
 
 func (a *App) closeTerminal(key string) {
 	pane := a.terminals[key]
+	if pane == nil {
+		return
+	}
 	delete(a.terminals, key)
+	if pane.other != nil {
+		a.terminals[key] = pane.other
+		pane.other = nil
+	}
 	pane.cancel()
 }
 
 func (a *App) closeTerminals() {
 	for key := range a.terminals {
-		a.closeTerminal(key)
+		for a.terminals[key] != nil {
+			a.closeTerminal(key)
+		}
 	}
 }

@@ -435,27 +435,24 @@ func (a *App) homeRow(c *ui.Context, s *model.Session, meta homeRowMeta, depth i
 				}
 				a.sessionStateMark(c, s)
 			})
-			if group != nil {
-				ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(5).Children(func() {
-					if a.expanded == nil {
-						a.expanded = map[string]bool{}
-					}
-					key := "session:" + s.Key
-					group.toggle(c, key, a.expanded)
-					if group.waitingButton(c, key) {
-						a.revealHomeSession(group.firstWaiting.Key)
-						a.openSession(group.firstWaiting.Key)
-					}
-				})
-			}
-			// The location line only names where the conversation lives and
-			// explains it on hover; it has no click action of its own, so a
-			// click anywhere on the row opens the conversation.
+			// Keep family controls on the location line. The title and both
+			// row heights stay fixed as children start, wait, or finish.
 			line := ui.Row(c).FillWidth().Height(20).MinWidth(0).Gap(6).AlignItems(ui.Center).
 				Tooltip(meta.tip)
 			line.Children(func() {
 				ui.Text(c, meta.label).FontSize(11.5).TextColor(t.TextMuted).
 					SingleLine().Grow(1).Shrink(1).MinWidth(0).Tooltip(meta.tip)
+				if group != nil {
+					if a.expanded == nil {
+						a.expanded = map[string]bool{}
+					}
+					key := "session:" + s.Key
+					group.toggle(c, key, a.expanded, true)
+					if group.waitingButton(c, key) {
+						a.revealHomeSession(group.firstWaiting.Key)
+						a.openSession(group.firstWaiting.Key)
+					}
+				}
 				ui.Row(c).Width(54).Height(20).Shrink(0).Justify(ui.End).AlignItems(ui.Center).Gap(2).Children(func() {
 					// Keep the menu anchor alive while the pointer moves into the menu.
 					menuOpen := a.homeMenuState(s.Key)
@@ -537,5 +534,21 @@ func (a *App) homeEmpty(c *ui.Context) {
 	case a.homeMachine == homeLocal:
 		message = "本机没有匹配的 session"
 	}
-	ui.Text(c, message).FontSize(12).TextColor(c.Theme().TextMuted).Padding(10)
+	a.emptySessionList(c, message)
+}
+
+func (a *App) emptySessionList(c *ui.Context, message string) {
+	filters := len(a.workspaceChoices)+len(a.engineChoices)+len(a.statusChoices) > 0 || a.windowChoice != "" || a.homeMachine != ""
+	if filters && strings.TrimSpace(a.query) != "" {
+		message = "当前筛选下没有匹配的会话"
+	}
+	ui.Column(c).FillWidth().Padding(10).Gap(8).Children(func() {
+		ui.Text(c, message).FontSize(12).TextColor(c.Theme().TextMuted)
+		if filters && ui.Button(c, "清除筛选").FontSize(12).AlignSelf(ui.Start).Tooltip("显示全部机器，保留搜索关键词").Clicked() {
+			a.workspaceChoices, a.engineChoices, a.statusChoices = nil, nil, nil
+			a.homeMachine, a.windowChoice = "", ""
+			a.homeOlder = false
+			a.invalidate()
+		}
+	})
 }

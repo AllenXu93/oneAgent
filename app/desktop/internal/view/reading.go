@@ -12,7 +12,70 @@ import (
 	"github.com/AllenXu93/oneAgent/app/desktop/internal/source"
 	"github.com/AllenXu93/oneAgent/engine"
 	"github.com/AllenXu93/oneAgent/store"
+	"github.com/egoist/mygo/ui"
 )
+
+// MyGo keeps the keyed top row and its pixel offset in ListState. Keep
+// only recent positions away from the tail, without retaining transcripts
+// through the per-frame Key closure.
+type chatPlace struct {
+	session string
+	row     any
+	list    *ui.ListState
+}
+
+func (a *App) parkChat() {
+	if a.chatOwner != "" && a.chatOwner == a.selected && a.theme != paperPalette && !a.chat.AtEnd() && a.chat.Key != nil {
+		if first, last := a.chat.Visible(); first <= last {
+			row := a.chat.Key(first)
+			a.chat.Key = nil
+			if len(a.chatPlaces) >= recentLimit {
+				a.chatPlaces = slices.Delete(a.chatPlaces, 0, 1)
+			}
+			a.chatPlaces = append(a.chatPlaces, chatPlace{a.selected, row, a.chat})
+		}
+	}
+	a.chatOwner = ""
+	a.chat = &ui.ListState{}
+}
+
+// Wait for the row before giving MyGo the saved state. Laying it out on
+// an incomplete tail would replace the anchor with an unrelated row.
+func (a *App) resumingChat(c *ui.Context, turns []*model.Turn) bool {
+	i := slices.IndexFunc(a.chatPlaces, func(p chatPlace) bool { return p.session == a.selected })
+	if i < 0 {
+		return false
+	}
+	p := a.chatPlaces[i]
+	if a.scrollToLast && a.completions.target.Session == "" && a.paper.jump == "" && a.theme != paperPalette {
+		for j, turn := range turns {
+			if turnKey(turn, j) == p.row {
+				a.chat, a.scrollToLast = p.list, false
+				break
+			}
+		}
+		feed := a.conversationFeed
+		if a.scrollToLast && feed != nil && feed.key == p.session && feed.loadError == "" {
+			wait := feed.loading || feed.summaryPending || feed.paging
+			if src, ok := a.src.(windowFollower); ok && !wait && feed.earlierAvailable() {
+				a.loadEarlier(src, feed)
+				wait = true
+			}
+			if wait {
+				skip := false
+				ui.Row(c).Grow(1).FillWidth().Center().Gap(8).Children(func() {
+					ui.Spinner(c).Label("正在恢复阅读位置")
+					skip = ui.Button(c, "直接看最新消息").Clicked()
+				})
+				if !skip {
+					return true
+				}
+			}
+		}
+	}
+	a.chatPlaces = slices.Delete(a.chatPlaces, i, i+1)
+	return false
+}
 
 // openSession loads a session's structured detail, prices it once, and keeps
 // the result for the sidebar row and for returning to it.
@@ -47,7 +110,7 @@ func (a *App) openSessionWithDraft(key string, keepDraft bool) {
 	}
 	// Opening a session leaves the new-conversation window, even when the
 	// clicked row is the one that was open before it.
-	a.newChat = nil
+	a.leaveNewChat()
 	a.settings = nil
 	a.assistant = nil
 	a.recap = nil
@@ -115,6 +178,9 @@ func (a *App) openSessionWithDraft(key string, keepDraft bool) {
 		if place := a.paper.marks.Places[key]; a.completions.target.Session == "" && place.Message != "" && (a.theme == paperPalette || place.Pinned) {
 			a.paper.jump = key
 		}
+	}
+	if a.selected != key && !keepDraft {
+		a.parkChat()
 	}
 	a.tabSelected(key)
 	a.selected = key

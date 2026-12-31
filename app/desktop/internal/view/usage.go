@@ -485,6 +485,7 @@ type usageSeries struct {
 type usageReport struct {
 	Days   int
 	Costly bool
+	Priced bool // At least one row has a known rate, including zero-cost usage.
 	Total  usageShare
 	Daily  []usageDay
 	// Buckets labels the time chart's columns: one per hour in a one-day
@@ -577,6 +578,7 @@ func buildUsageReport(rows []model.UsageRow, start time.Time, days int) usageRep
 		report.Total.CacheRead += row.CacheRead
 		report.Total.CacheWrite += row.CacheWrite
 		if priced {
+			report.Priced = true
 			report.Total.CostUSD += cost
 		} else {
 			report.Total.Unpriced = true

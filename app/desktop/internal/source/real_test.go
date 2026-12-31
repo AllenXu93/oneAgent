@@ -784,3 +784,16 @@ func TestReceiptRecoveryRejectsOtherSessionsAndExplicitFailures(t *testing.T) {
 		t.Fatal("remote creation must not consume a local receipt")
 	}
 }
+
+func TestVerifySendOnlyReadsReceipts(t *testing.T) {
+	d := &delayedReceiptDaemon{fakeDaemon: &fakeDaemon{}}
+	d.send.Key = "k"
+	s := &Sessions{conversations: d}
+	result, err := s.VerifySend(t.Context(), "k", "same-request")
+	if err != nil || result.TurnID != "t" || d.writes != 0 || d.reads != 2 {
+		t.Fatal(result, err, d.writes, d.reads)
+	}
+	if _, err = s.VerifySend(t.Context(), "k", "wrong-request"); err == nil || errors.Is(err, store.ErrSendUnknown) || d.writes != 0 {
+		t.Fatal(err, d.writes)
+	}
+}

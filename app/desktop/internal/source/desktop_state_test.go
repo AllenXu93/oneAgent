@@ -228,6 +228,7 @@ func TestDisplayPreferencesPersistByGroup(t *testing.T) {
 	}
 	other := second.DisplayPreferences()
 	other.Workspace.ShowEmpty = true
+	other.Workspace.UnreadPanel = "closed"
 	if err := second.SetDisplayPreferences(other); err != nil {
 		t.Fatal(err)
 	}

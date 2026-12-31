@@ -129,14 +129,11 @@ func (a *App) composerBar(c *ui.Context, attachmentActions, controls, actions fu
 	row := func() ui.Element { return ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).MinHeight(32) }
 	switch {
 	case narrow && a.tabs.mainWidth == 0:
-		// The narrowest card stacks every group instead of squeezing
-		// them together: attachments and conversation actions wrap,
-		// each selector gets a line it can wrap on, and stop/send keep
-		// the last row at the right edge. Nothing is hidden and nothing
-		// is drawn over anything else.
-		row().Wrap().Children(attachmentActions)
+		// Give the selectors their own line, and keep the actions at
+		// the bottom without spending a whole row on the send arrow.
 		row().Wrap().Children(controls)
-		row().Children(func() {
+		row().Wrap().Children(func() {
+			attachmentActions()
 			ui.Spacer(c)
 			actions()
 		})
@@ -207,6 +204,7 @@ func (a *App) composer(c *ui.Context) {
 			preparing := a.reviews.key == s.Key
 			a.reviewForm(c, s)
 			if !preparing {
+				a.failedSendRow(c, s.Key)
 				a.annotationSummary(c, inflight)
 			}
 			if len(a.attachments) > 0 {
@@ -224,6 +222,8 @@ func (a *App) composer(c *ui.Context) {
 					ui.Text(c, "正在停止…").FontSize(10.5).TextColor(t.TextMuted)
 				case reconnecting:
 					ui.Text(c, "实时连接重试中…").FontSize(10.5).TextColor(t.TextMuted)
+				case a.receipt != "" && a.sendErr == "" && len(a.failedSends[s.Key]) == 0 && !(strings.HasPrefix(a.receipt, "已排队") && len(a.pendings(s.Key)) > 0):
+					ui.Text(c, a.receipt).FontSize(11).TextColor(t.TextMuted).MaxLines(2).Tooltip(a.receipt)
 				}
 			}
 
@@ -242,6 +242,7 @@ func (a *App) composer(c *ui.Context) {
 				commands = a.conversationSlashCommands()
 			}
 			items := slashItems(commands, skills)
+			c.Key("conversation-input")
 			ta := a.composerInput(c, &a.draft, targetCLI).
 				Tooltip(a.sendHint())
 			ta = ta.OnPaste(a.takePaste)
@@ -354,9 +355,6 @@ func (a *App) composer(c *ui.Context) {
 				}
 			}
 			controls := func() {
-				if a.receipt != "" {
-					ui.Text(c, a.receipt).FontSize(10).TextColor(t.TextMuted).SingleLine().MaxWidth(120).Tooltip(a.receipt)
-				}
 				a.reviewCLI(c, s)
 				if preparing {
 					a.reviewSettings(c)
@@ -392,6 +390,7 @@ func (a *App) composer(c *ui.Context) {
 					action()
 				}
 			}
+			c.Key("conversation-controls")
 			a.composerBar(c, attachmentActions, controls, actions)
 		})
 		// Files dropped on the composer join the attachments, just as the
@@ -406,9 +405,9 @@ func (a *App) composer(c *ui.Context) {
 // attachButton opens the file picker; dropping and pasting work too.
 func (a *App) attachButton(c *ui.Context) {
 	t := c.Theme()
-	btn := ui.Row(c).Width(26).Height(26).Radius(13).
+	btn := ui.ButtonBase(c).Width(26).Height(26).Radius(13).
 		Justify(ui.Center).AlignItems(ui.Center).
-		Tooltip("添加附件：选择文件、拖入窗口或粘贴")
+		Role(ui.RoleButton).Label("添加附件").Tooltip("添加附件：选择文件、拖入窗口或粘贴")
 	if btn.Hovered() {
 		btn.Background(t.SurfaceHover)
 	}
@@ -428,9 +427,9 @@ func (a *App) attachButton(c *ui.Context) {
 func (a *App) stopButton(c *ui.Context, key string) {
 	t := c.Theme()
 	busy := a.stopping[key]
-	btn := ui.Row(c).Width(30).Height(30).Radius(15).
+	btn := ui.ButtonBase(c).Width(30).Height(30).Radius(15).
 		Justify(ui.Center).AlignItems(ui.Center).Background(t.SurfaceHover).
-		Role(ui.RoleButton).Label("停止本轮").Tooltip("停止本轮，保留排队消息")
+		Role(ui.RoleButton).Label("停止本轮").Disabled(busy).KeyShortcuts(ui.Cmd, ui.KeyPeriod).Tooltip("停止本轮，保留排队消息")
 	if btn.Hovered() && !busy {
 		btn.Background(t.Border)
 	}
@@ -441,6 +440,9 @@ func (a *App) stopButton(c *ui.Context, key string) {
 		}
 		ui.Icon(c, stopMark).Size(11, 11).TextColor(t.Text)
 	})
+	if !busy && a.pickOpen == "" && a.lightbox == nil && a.results.preview == nil && !a.toolbox.dialog {
+		c.OnWindowShortcut(ui.Cmd, ui.KeyPeriod, a.stopTurn)
+	}
 	if !busy && btn.Clicked() {
 		a.stopTurn()
 	}
@@ -449,27 +451,48 @@ func (a *App) stopButton(c *ui.Context, key string) {
 // sendButton is the round arrow at the composer's right. It is the only
 // control that waits while a request is on its way.
 func (a *App) sendButton(c *ui.Context, canSend bool) {
-	a.composerSend(c, "发送", canSend, func() { a.send(a.draft) })
+	hint, caption := "发送", ""
+	if (a.sending[a.selected] || a.detail.Session.Active) && !strings.HasPrefix(strings.TrimSpace(a.draft), "/") {
+		hint, caption = "排队，本轮结束后发送", "排队"
+		if a.display.Behavior.PreferSteer && engineSteers(a.detail.Session.Engine) {
+			hint, caption = "优先加入本轮，无法加入时排队", ""
+		}
+	}
+	a.composerAction(c, "发送", caption, canSend, func() { a.send(a.draft) }).Tooltip(hint)
 }
 
-func (a *App) composerSend(c *ui.Context, label string, canSend bool, send func()) {
+func (a *App) composerSend(c *ui.Context, label string, canSend bool, send func()) ui.Element {
+	return a.composerAction(c, label, "", canSend, send)
+}
+
+func (a *App) composerAction(c *ui.Context, label, caption string, canSend bool, send func()) ui.Element {
 	t := c.Theme()
 	bg, fg := t.SurfaceHover, t.TextMuted
 	if canSend {
 		bg, fg = a.colors(c).action, t.Background
 	}
-	btn := ui.Row(c).Width(30).Height(30).Radius(15).
+	width := float32(30)
+	if caption != "" {
+		width = 46
+		label = caption
+	}
+	btn := ui.ButtonBase(c).Disabled(!canSend).Width(width).Height(30).Radius(15).
 		Justify(ui.Center).AlignItems(ui.Center).
 		Background(bg).Role(ui.RoleButton).Label(label).Tooltip(label)
 	if canSend && btn.Hovered() {
 		btn.Background(bg.Mix(t.Text, 0.18))
 	}
 	btn.Children(func() {
-		ui.Icon(c, arrowUpMark).Size(13, 13).TextColor(fg)
+		if caption != "" {
+			ui.Text(c, caption).FontSize(12).FontWeight(600).TextColor(fg).SingleLine()
+		} else {
+			ui.Icon(c, arrowUpMark).Size(13, 13).TextColor(fg)
+		}
 	})
 	if canSend && btn.Clicked() {
 		send()
 	}
+	return btn
 }
 
 func (a *App) composerModel() string {

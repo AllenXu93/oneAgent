@@ -51,6 +51,22 @@ func (a *App) header(c *ui.Context) {
 	width := a.mainPaneWidth(c)
 	compact := width < 780
 	stack := width < 410
+	// The last committed viewport includes the composer, expanded details
+	// and terminal. Dock temporarily without changing the saved preference.
+	height := a.chat.Bounds(c).H
+	_, windowHeight := c.Size()
+	queued := false
+	if windowHeight < 640 {
+		for _, pending := range a.pending {
+			if pending.Key == s.Key {
+				queued = true
+				break
+			}
+		}
+	}
+	// Review links align the target at the very top of the viewport.
+	a.toolbox.docked = a.display.Appearance.ToolboxCollapsed || a.reviews.jump != nil ||
+		queued || height > 0 && height+a.toolbox.reserved < 260
 
 	// The header is the window's drag strip too, so it can sit at the very
 	// top of the pane with no title band above it.
@@ -68,7 +84,7 @@ func (a *App) header(c *ui.Context) {
 				Disabled(a.reviews.busy || a.reviews.create != nil).Clicked() {
 				a.openLinkedCreate(s, s.Engine, "")
 			}
-			if a.reviews.overview.NativeID == "" && a.display.Appearance.ToolboxCollapsed {
+			if a.reviews.overview.NativeID == "" && a.toolbox.docked {
 				a.toolboxButton(c)
 			}
 			a.headerIcons(c, showIcons, width < 700)
@@ -84,7 +100,7 @@ func (a *App) header(c *ui.Context) {
 			}
 			// The title keeps its own width and the facts follow it directly,
 			// instead of a spacer pushing them to the window's far edge.
-			paneTitle(c, clipRunes(s.Title, headerTitleRunes)).Tooltip(s.Title)
+			paneTitle(c, s.Title).TruncateMiddle().Tooltip(s.Title)
 			// The facts read as a footer line under the title's own size:
 			// smaller type, sitting on the title's baseline rather than
 			// floating at its middle.
@@ -126,11 +142,6 @@ func (a *App) header(c *ui.Context) {
 	})
 	ui.Divider(c)
 }
-
-// headerTitleRunes caps the header's title: past it the title clips with an
-// ellipsis and the tooltip carries the whole of it, so a long title cannot
-// push the status and the toolbar off the line.
-const headerTitleRunes = 20
 
 // sessionPrefix names where the conversation lives in a word or two: its
 // workspace, else the directory's own name. The full path is in the detail
@@ -199,7 +210,7 @@ func (a *App) headerIcons(c *ui.Context, show, compact bool) {
 				a.terminalIcons(c)
 			}
 		case compact:
-			ui.Row(c).Width(3*26 + 2*6)
+			ui.Row(c).Width(3*26 + 2*3)
 		default:
 			n := 4 // detail, bookmark, files, CLI attach
 			if !a.detail.Session.Remote {
@@ -208,9 +219,9 @@ func (a *App) headerIcons(c *ui.Context, show, compact bool) {
 			if sessionID != "" {
 				n++
 			}
-			ui.Row(c).Width(float32(n*26 + (n-1)*6))
+			ui.Row(c).Width(float32(n*26 + (n-1)*3))
 		}
-		more := ui.Row(c).Size(26, 26).Justify(ui.Center).AlignItems(ui.Center).
+		more := ui.ButtonBase(c).Role(ui.RoleButton).Size(26, 26).Justify(ui.Center).AlignItems(ui.Center).
 			Radius(7).Label("工具栏选项")
 		if a.headerAutoHide {
 			more.Background(tint(c.Theme().TextMuted, 0.08))
@@ -275,8 +286,8 @@ func iconAction(c *ui.Context, mark *ui.SVG, label, tip string) ui.Element {
 // opens a panel instead of running an action can hand it to pickOpenOn.
 func (a *App) headerGlyph(c *ui.Context, mark *ui.SVG, tip string, color ui.Color, active bool) ui.Element {
 	t := c.Theme()
-	btn := ui.Row(c).Size(26, 26).Justify(ui.Center).AlignItems(ui.Center).
-		Radius(7).Label(tip)
+	btn := ui.ButtonBase(c).Size(26, 26).Justify(ui.Center).AlignItems(ui.Center).
+		Radius(7).Role(ui.RoleButton).Label(tip).Tooltip(tip)
 	if active {
 		btn.Background(t.Selection)
 	} else if btn.Hovered() {
@@ -304,22 +315,24 @@ func (a *App) copyIcon(c *ui.Context, text, tip string) {
 // The toolbar and its compact menu share the same two actions. The terminal
 // mark opens a shell in the session's directory, and the engine's own icon
 // attaches the session's CLI to the conversation. A remote session has no
-// shell — only the attach. The icon of the open pane is lit, and clicking it
-// closes the pane; clicking the other one switches the pane to it.
+// shell — only the attach. Hiding a pane keeps the process running.
 func (a *App) terminalOption(kind string) pickOption {
 	pane := a.terminals[a.selected]
-	if kind == "shell" {
-		label := "目录终端"
-		if pane != nil && !pane.attach {
-			label = "关闭目录终端"
-		}
-		return pickOption{value: kind, label: label, checked: pane != nil && !pane.attach}
+	attach := kind == "attach"
+	label := "目录终端"
+	if attach {
+		label = "接管 CLI"
 	}
-	opt := pickOption{value: kind, label: "接管 CLI"}
+	if pane != nil && pane.attach != attach {
+		pane = pane.other
+	}
+	opt := pickOption{value: kind, label: label}
 	switch {
-	case pane != nil && pane.attach:
-		opt.label, opt.checked = "关闭接管 CLI 的终端", true
-	case runningStatus(a.detail.Session.Status) && pane == nil:
+	case pane != nil && !pane.hidden:
+		opt.label, opt.checked = "隐藏"+label, true
+	case pane != nil:
+		opt.label = "显示" + label
+	case attach && runningStatus(a.detail.Session.Status):
 		opt.label, opt.disabled = "会话正在运行，结束后才能接管 CLI", true
 	}
 	return opt
@@ -328,7 +341,7 @@ func (a *App) terminalOption(kind string) pickOption {
 func (a *App) toggleSessionTerminal(kind string) {
 	opt := a.terminalOption(kind)
 	if opt.checked {
-		a.closeTerminal(a.selected)
+		a.toggleTerminal()
 	} else if !opt.disabled {
 		a.openTerminal(kind)
 	}
@@ -344,10 +357,7 @@ func (a *App) terminalIcons(c *ui.Context) {
 	attach := a.terminalOption("attach")
 	tip, active, working := attach.label, attach.checked, attach.disabled
 	btn := ui.Row(c).Size(26, 26).Justify(ui.Center).AlignItems(ui.Center).
-		Radius(7).Background(tint(t.TextMuted, 0.08)).Label(tip)
-	if working {
-		btn.Tooltip(tip)
-	}
+		Radius(7).Background(tint(t.TextMuted, 0.08)).Role(ui.RoleButton).Focusable().Disabled(working).Label(tip).Tooltip(tip)
 	if active {
 		btn.Background(t.Selection)
 	} else if !working && btn.Hovered() {
@@ -499,6 +509,9 @@ func (a *App) conversation(c *ui.Context) {
 	a.readVisibleCompletions()
 	a.completions.rendered = d
 	turns := a.conversationTurns(d)
+	if a.resumingChat(c, turns) {
+		return
+	}
 	if target := a.completions.target; target.Session == d.Session.Key {
 		for i, turn := range turns {
 			if turn.ID == target.TurnID {
@@ -670,14 +683,20 @@ func (a *App) conversationFreeGutter(c *ui.Context, side float32) float32 {
 	return side
 }
 
-func conversationTopPadding(floatingToolbox bool) float32 {
-	if floatingToolbox {
-		return 43
+// When the toolbox cannot fit beside the text, keep its strip outside
+// the scrolling list. List padding alone scrolls away with the first turn.
+func (a *App) conversationTopPadding(c *ui.Context, floating bool) (fixed, inset float32) {
+	if !floating {
+		return 0, 18
 	}
-	return 18
+	if a.conversationFreeGutter(c, a.conversationSidePadding()) >= 130 {
+		return 0, 43
+	}
+	return 38, 5
 }
 
 func (a *App) conversationList(c *ui.Context, feedKey string, count int, key func(int) any, isQueued func(int) bool, row func(int)) {
+	a.chatOwner = feedKey
 	a.chat.Key = key
 	a.chat.FollowAnimation = &ui.Smooth
 	if a.scrollToLast {
@@ -688,8 +707,9 @@ func (a *App) conversationList(c *ui.Context, feedKey string, count int, key fun
 		a.scrollToLast = false
 	}
 
-	floating := !a.display.Appearance.ToolboxCollapsed && a.detail != nil && feedKey == a.detail.Session.Key && !a.isReadingPaper() && a.reviews.overview.NativeID == ""
-	top := conversationTopPadding(floating)
+	floating := !a.toolbox.docked && a.detail != nil && feedKey == a.detail.Session.Key && !a.isReadingPaper() && a.reviews.overview.NativeID == ""
+	fixed, top := a.conversationTopPadding(c, floating)
+	a.toolbox.reserved = fixed
 	transcript := ui.Column(c).Grow(1)
 	if a.theme == paperPalette {
 		colors := a.colors(c)
@@ -710,8 +730,11 @@ func (a *App) conversationList(c *ui.Context, feedKey string, count int, key fun
 		right = conversationControlGutter
 	}
 	transcript.Children(func() {
+		if fixed > 0 {
+			ui.Box(c).Height(fixed).Shrink(0)
+		}
 		a.beginPaperList(c, count, key, feedKey)
-		list := ui.List(c, &a.chat, count, func(i int) {
+		list := ui.List(c, a.chat, count, func(i int) {
 			a.paper.row = paperRow(key(i))
 			ui.Column(c).FillWidth().Padding(rowTopInset(i, isQueued), 0, 0, 0).Children(func() {
 				row(i)

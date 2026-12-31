@@ -223,7 +223,9 @@ func findMenuRowRect(w *ui.Tester, triggerRect ui.Rect, label string) (ui.Rect, 
 	var best ui.Rect
 	found := false
 	for _, a := range w.AccessAll() {
-		if a.Name != label || math.Abs(float64(a.Bounds.Y-triggerRect.Y)) <= 2 {
+		// The focusable option includes its trailing check. Measure the
+		// inner text so the check is outside the rectangle under test.
+		if a.Role == ui.RoleListItem || a.Role == ui.RoleOption || a.Name != label || math.Abs(float64(a.Bounds.Y-triggerRect.Y)) <= 2 {
 			continue
 		}
 		if !found || a.Bounds.Y < best.Y {
@@ -256,12 +258,10 @@ func TestNormalSessionHeaderTopEdgeAndToolbar(t *testing.T) {
 			if !ok || heading.Bounds.Y >= testTitleBarHeight || heading.Bounds.H > 24 {
 				t.Fatalf("normal session header must sit at the top edge on one line, got %+v", heading)
 			}
-			title, ok := w.Find("Fix long-…xt pricing")
-			if !ok {
-				title, ok = w.Find("Fix long-context pricing")
-			}
-			if !ok || title.Y >= testTitleBarHeight || title.H > 22 {
-				t.Fatalf("session title is pushed down or wrapped: %+v ok=%v", title, ok)
+			// The sidebar has the same full label. Measure the actual heading.
+			title := heading.Bounds
+			if heading.Name != "Fix long-context pricing" || title.X < testSidebarWidth || title.W < 60 || title.H > 22 || size[0] >= 1120 && title.W < 160 {
+				t.Fatalf("unexpected session title: %+v", heading)
 			}
 
 			// Sidebar rows stay single-line and compact (no 32pt blank row).
@@ -446,7 +446,7 @@ func assertActionButtonsInWindow(t *testing.T, w *ui.Tester, winW, winH float32)
 		switch {
 		case a.Name == "停止本轮" || a.Description == "停止本轮，保留排队消息":
 			found["stop"] = a.Bounds
-		case a.Description == "发送" || a.Name == "发送":
+		case a.Name == "发送" || a.Name == "排队" && a.Role == ui.RoleButton:
 			found["send"] = a.Bounds
 		}
 	}
@@ -660,10 +660,7 @@ func TestDesktopUILayoutCapture(t *testing.T) {
 		app, w := newDesktopLayoutTester(t, size[0], size[1])
 		heading, _ := w.AccessByRole(ui.RoleHeading, "")
 		toggle, _ := w.Access("收起侧边栏")
-		title, _ := w.Find("Fix long-…xt pricing")
-		if title.W == 0 {
-			title, _ = w.Find("Fix long-context pricing")
-		}
+		title := heading.Bounds
 		triggers := []triggerGeom{
 			measureTrigger(t, w, "CLI · Claude", testSidebarWidth),
 			measureTrigger(t, w, "claude-opus-5.5", testSidebarWidth),

@@ -43,8 +43,22 @@ func TestSessionGroupsHomeWaitingAndRecent(t *testing.T) {
 	if _, ok := w.AccessByRole(ui.RoleListItem, "Agent · controller_impl"); ok {
 		t.Fatal("child visible while folded")
 	}
+	checkHeight := func() {
+		t.Helper()
+		parent, ok := w.AccessByRole(ui.RoleListItem, "original main conversation")
+		peer, found := w.AccessByRole(ui.RoleListItem, "peer chat")
+		fold, hasFold := w.Access("展开或收起子会话 · session:codex:parent")
+		answer, hasAnswer := w.Access("待回答子会话 · session:codex:parent")
+		if !ok || !found || !hasFold || !hasAnswer || parent.Bounds.H != peer.Bounds.H || parent.Bounds.H > 49 || fold.Bounds.X+fold.Bounds.W > answer.Bounds.X || answer.Bounds.X+answer.Bounds.W > parent.Bounds.X+parent.Bounds.W {
+			t.Fatalf("parent %+v peer %+v fold %+v waiting %+v", parent.Bounds, peer.Bounds, fold.Bounds, answer.Bounds)
+		}
+	}
+	checkHeight()
+	saveRenderIfRequested(t, w, "family-collapsed.png")
 	clickAccess(t, w, "展开或收起子会话 · session:codex:parent")
 	w.Frame()
+	checkHeight()
+	saveRenderIfRequested(t, w, "family-expanded.png")
 	parent, ok := w.AccessByRole(ui.RoleListItem, "original main conversation")
 	child, visible := w.AccessByRole(ui.RoleListItem, "Agent · controller_impl")
 	if !ok || !visible || child.Bounds.Y <= parent.Bounds.Y || a.selected != "peer" || a.draft != "unsent" {

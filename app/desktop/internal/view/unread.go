@@ -85,11 +85,34 @@ func showUnread(s *model.Session) bool {
 	return s.Unread && !childAgent(s)
 }
 
+// Completion notifications can precede the session catalog. With a machine
+// filter, leave unknown destinations unread until their scope can be resolved.
+func (a *App) unreadCompletionMatches(e source.TurnCompletion) bool {
+	if s, ok := a.listedSession(e.Session); ok {
+		return !childAgent(&s) && a.homeMachineMatch(s)
+	}
+	if a.homeMachine == "" {
+		return true
+	}
+	if e.Machine == "" {
+		return false
+	}
+	if a.homeMachine != homeLocal {
+		return a.homeMachine == e.Machine
+	}
+	for _, m := range a.machines {
+		if m.Local && m.Name == e.Machine {
+			return true
+		}
+	}
+	return false
+}
+
 func (a *App) markAllUnread() {
 	marks := make(map[string]time.Time)
 	now := time.Now()
 	for _, s := range a.sessions {
-		if showUnread(&s) && !s.Archived {
+		if showUnread(&s) && !s.Archived && a.homeMachineMatch(s) {
 			at := s.Updated
 			if at.IsZero() {
 				at = now
@@ -100,7 +123,7 @@ func (a *App) markAllUnread() {
 	if items := a.completions.unread; len(items) > 0 {
 		kept := items[:0]
 		for _, e := range items {
-			if s, ok := a.listedSession(e.Session); ok && childAgent(&s) {
+			if !a.unreadCompletionMatches(e) {
 				kept = append(kept, e)
 				continue
 			}
@@ -164,7 +187,7 @@ func (a *App) unreadSessions() []unreadGroup {
 	completed := map[string]bool{}
 	for _, e := range a.completions.unread {
 		// A restored or early completion may predate the session metadata.
-		if s, ok := a.listedSession(e.Session); ok && childAgent(&s) {
+		if !a.unreadCompletionMatches(e) {
 			continue
 		}
 		completed[e.Session] = true
@@ -178,10 +201,10 @@ func (a *App) unreadSessions() []unreadGroup {
 		if s.Archived {
 			continue
 		}
-		if !showUnread(&s) {
+		if !a.homeMachineMatch(s) || !showUnread(&s) {
 			continue
 		}
-		group := s.Engine + "\x00" + s.CWD + "\x00" + s.Title
+		group := s.Machine + "\x00" + s.Engine + "\x00" + s.CWD + "\x00" + s.Title
 		if s.Title == "" {
 			group = s.Key // nothing to recognize it by; leave it on its own.
 		}
@@ -213,35 +236,40 @@ func (a *App) unreadPanel(c *ui.Context) {
 	// At minimum height a full inbox can leave room for only one session.
 	_, height := c.Size()
 	compact := height < 640
+	open := !compact
+	if pref := a.display.Workspace.UnreadPanel; pref != "" {
+		open = pref == "open"
+	}
 	ui.Column(c).Padding(0, 12, 10, 12).Children(func() {
 		ui.Column(c).FillWidth().Padding(10, 12, 9, 12).Gap(3).Radius(12).
 			Background(t.Surface).Border(1, t.Border).Children(func() {
 			ui.Row(c).Gap(6).AlignItems(ui.Center).Padding(0, 2, 4, 2).Children(func() {
-				if compact {
-					mark := chevronRightMark
-					if a.compactUnreadOpen {
-						mark = chevronDownMark
+				mark := chevronRightMark
+				if open {
+					mark = chevronDownMark
+				}
+				toggle := ui.ButtonBase(c).Role(ui.RoleButton).Label("展开或收起未读会话").Height(22).AlignItems(ui.Center).Gap(5)
+				toggle.Children(func() {
+					ui.Icon(c, mark).Size(10, 10).TextColor(t.TextMuted)
+					ui.Text(c, "未读").FontSize(11.5).FontWeight(600)
+				})
+				if toggle.Clicked() {
+					open = !open
+					a.display.Workspace.UnreadPanel = "closed"
+					if open {
+						a.display.Workspace.UnreadPanel = "open"
 					}
-					toggle := ui.ButtonBase(c).Label("展开或收起未读会话").Height(22).AlignItems(ui.Center).Gap(5)
-					toggle.Children(func() {
-						ui.Icon(c, mark).Size(10, 10).TextColor(t.TextMuted)
-						ui.Text(c, "未读").FontSize(11.5).FontWeight(600)
-					})
-					if toggle.Clicked() {
-						a.compactUnreadOpen = !a.compactUnreadOpen
-					}
-				} else {
-					ui.Text(c, "未读").FontSize(11.5).FontWeight(600).TextColor(t.Text)
+					a.saveDisplay()
 				}
 				badge(c, fmt.Sprintf("%d", len(unread)), t.TextMuted, tint(t.Text, 0.06))
 				ui.Spacer(c)
 				allRead := ui.Button(c, "全部标为已读").FontSize(10.5).TextColor(t.TextMuted).
-					Padding(2, 5).Tooltip("将这个面板中的会话全部标为已读")
+					Padding(2, 5).Tooltip("将" + a.homeMachineLabel() + "的未读会话全部标为已读")
 				if allRead.Clicked() {
 					a.markAllUnread()
 				}
 			})
-			if compact && !a.compactUnreadOpen {
+			if !open {
 				return
 			}
 			rows := func() {

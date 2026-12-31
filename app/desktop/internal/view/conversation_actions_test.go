@@ -16,12 +16,23 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
+// Large selectors include the action in their accessible name. The
+// visible label remains the text to measure for clipping.
+func toolbarControl(view *ui.Tester, label string) (ui.AccessInfo, bool) {
+	for _, item := range view.AccessAll() {
+		if item.Role == ui.RoleButton && strings.HasSuffix(item.Name, " · "+label) {
+			return item, true
+		}
+	}
+	return view.Access(label)
+}
+
 // newChatHitBox returns the outer clickable box of a new-chat toolbar
 // control: the 30×30 button bounds for role=button, or the bordered chip
 // box (30pt interior + 2pt border for 13pt selectors, ~20pt for compact
 // destination/worktree chips) for text-labelled triggers.
 func newChatHitBox(view *ui.Tester, label string) (ui.Rect, bool) {
-	item, ok := view.Access(label)
+	item, ok := toolbarControl(view, label)
 	if !ok || item.Bounds.W <= 0 || item.Bounds.H <= 0 {
 		return ui.Rect{}, false
 	}
@@ -74,7 +85,7 @@ func assertNewChatToolbarLayout(t *testing.T, view *ui.Tester, width int, single
 	ink := make(map[string]ui.Rect, len(labels))
 	centers := make(map[string]float32, len(labels))
 	for _, label := range labels {
-		item, ok := view.Access(label)
+		item, ok := toolbarControl(view, label)
 		if !ok {
 			t.Fatalf("%d: toolbar control %q missing", width, label)
 		}
@@ -83,6 +94,13 @@ func assertNewChatToolbarLayout(t *testing.T, view *ui.Tester, width int, single
 			t.Fatalf("%d: toolbar control %q hit box outside window: %+v", width, label, box)
 		}
 		hits[label], ink[label] = box, item.Bounds
+		if label == agent || label == model {
+			text, visible := view.Find(label)
+			if !visible || text.X < box.X || text.X+text.W > box.X+box.W+1 {
+				t.Fatalf("label %q outside trigger: %+v %+v", label, text, box)
+			}
+			ink[label] = text
+		}
 		centers[label] = box.Y + box.H/2
 	}
 	for _, label := range []string{agent, model} {

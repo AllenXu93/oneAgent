@@ -203,6 +203,9 @@ func (a *App) showAgentBoard() {
 
 func (a *App) startBoard(b *agentBoard) {
 	a.closeBoard()
+	if a.newChat != nil {
+		a.newChat.cancelWaiting()
+	}
 	a.assistant = nil
 	a.recap = nil
 	a.pickOpen = ""
@@ -465,7 +468,7 @@ func (a *App) agentCard(c *ui.Context, b *agentBoard, s model.Session, group *se
 			if group != nil {
 				ui.Row(c).FillWidth().Padding(0, 12, 12, 12).Wrap().Gap(6).AlignItems(ui.Center).Children(func() {
 					key := "board:" + s.Key
-					group.toggle(c, key, b.expanded)
+					group.toggle(c, key, b.expanded, false)
 					if group.waitingButton(c, key) {
 						a.previewBoardSession(b, *group.firstWaiting)
 					}

@@ -66,7 +66,7 @@ func (a *App) pickChip(c *ui.Context, id, label, tip string, spec pickSpec, pick
 	var chip ui.Element
 	if spec.large {
 		// Keep the hit area even when adjacent values share one toolbar.
-		chip = ui.Row(c).Gap(5).AlignItems(ui.Center).Height(32).Padding(0, 8).Radius(7).Border(1, t.Border).Background(t.Surface).Tooltip(tip)
+		chip = ui.ButtonBase(c).Shrink(1).Gap(5).AlignItems(ui.Center).Height(32).Padding(0, 8).Radius(7).Border(1, t.Border).Background(t.Surface).Tooltip(tip)
 		labelSize, arrowSize = 13, 9
 		if a.composerPaneWidth(c) < 620 {
 			chip.Padding(0, 5).Gap(3)
@@ -77,8 +77,21 @@ func (a *App) pickChip(c *ui.Context, id, label, tip string, spec pickSpec, pick
 		if spec.compact {
 			labelSize, arrowSize, inset = 12, 9, 6
 		}
-		chip = ui.Row(c).Gap(3).AlignItems(ui.Center).Padding(3, inset).Radius(7).
+		chip = ui.ButtonBase(c).Shrink(1).Gap(3).AlignItems(ui.Center).Padding(3, inset).Radius(7).
 			Border(1, t.Border).Background(t.Surface).Tooltip(tip)
+	}
+	chip.Role(ui.RoleButton).Expanded(a.pickOpen == id)
+	if spec.large {
+		chip.Label(tip + " · " + label)
+	} else {
+		chip.Label(label)
+	}
+	if (id == "model" || id == "new-model") && a.pickOpen == "" && a.lightbox == nil && a.results.preview == nil && !a.toolbox.dialog {
+		chip.KeyShortcuts(ui.Cmd|ui.Shift, ui.KeyM)
+		c.OnWindowShortcut(ui.Cmd|ui.Shift, ui.KeyM, func() {
+			a.pickOpen, a.pickQuery, a.pickIndex, a.pickReveal = id, "", 0, -1
+			a.invalidate()
+		})
 	}
 	labelMax := float32(180)
 	if spec.triggerMax > 0 {
@@ -96,6 +109,9 @@ func (a *App) pickChip(c *ui.Context, id, label, tip string, spec pickSpec, pick
 			engineAvatar(c, spec.engine, 17)
 		}
 		text := ui.Text(c, label).FontSize(labelSize).TextColor(t.TextMuted).SingleLine().MaxWidth(labelMax)
+		if id == "quota-machine" {
+			text.TruncateMiddle().Tooltip(label)
+		}
 		if spec.large {
 			// A narrow pane shortens the value; the full one stays a hover away.
 			text.Tooltip(label)
@@ -119,6 +135,14 @@ func (a *App) pickOpenOn(c *ui.Context, trigger ui.Element, id string, spec pick
 		}
 	}
 	open := a.pickOpen == id
+	if open {
+		a.pickReturn = id
+	} else if a.pickReturn == id {
+		a.pickReturn = ""
+		if a.pickOpen == "" {
+			trigger.Focus()
+		}
+	}
 	a.pickPanel(c, trigger, &open, spec, pick)
 	if !open && a.pickOpen == id {
 		a.pickOpen = ""
@@ -271,7 +295,7 @@ func (a *App) pickChoiceList(c *ui.Context, spec pickSpec, sections []pickSectio
 	// than that would put its own rows, or the actions under them, out of
 	// reach. Short menus stay their natural height; the cap only bites when
 	// the content is taller.
-	list := ui.Scroll(c).FillWidth().MaxHeight(pickListHeight(c))
+	list := ui.Scroll(c).Role(ui.RoleListBox).FillWidth().MaxHeight(pickListHeight(c))
 	list.Children(func() {
 		ui.Column(c).FillWidth().Gap(1).Children(func() {
 			for si, sec := range sections {
@@ -287,7 +311,7 @@ func (a *App) pickChoiceList(c *ui.Context, spec pickSpec, sections []pickSectio
 					if spec.search && row == a.pickIndex {
 						highlight = true
 					}
-					el := ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).
+					el := ui.ButtonBase(c).Role(ui.RoleOption).Label(opt.label).AccessSelected(opt.checked).Disabled(opt.disabled).FillWidth().Gap(6).AlignItems(ui.Center).
 						Padding(5, 8).Radius(6)
 					if spec.large {
 						el.Gap(8).Height(34).Padding(0, 10).Radius(7)

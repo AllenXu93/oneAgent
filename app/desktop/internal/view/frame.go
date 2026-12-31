@@ -52,14 +52,19 @@ func (a *App) View(c *ui.Context) {
 	}
 	// The sidebar's view switch also works with Command-1 and Command-2.
 	if a.settings == nil {
-		if a.board == nil && a.newChat == nil && !a.isReadingPaper() && a.pickOpen == "" && a.lightbox == nil && a.results.preview == nil && !a.toolbox.dialog {
+		shortcuts := a.board == nil && !a.isReadingPaper() && a.pickOpen == "" && a.lightbox == nil && a.results.preview == nil && !a.toolbox.dialog
+		if shortcuts {
+			c.OnShortcut(ui.Cmd, ui.KeyN, a.sidebarNewChat)
+			if a.newChat == nil && a.assistant == nil && a.recap == nil && a.canReturnToRecap() {
+				c.OnShortcut(ui.Cmd, ui.KeyBracketLeft, a.openRecap)
+			}
 			c.OnShortcut(ui.Cmd, ui.KeyK, a.startSessionSwitch)
 			c.OnShortcut(ui.Cmd|ui.Shift, ui.KeyF, func() {
 				a.startSessionSwitch()
 				a.includeMessages = true
 			})
 			c.OnShortcut(ui.Cmd, ui.KeyJ, a.showAgentBoard)
-			if a.tabsAvailable() && a.terminals[a.selected] == nil {
+			if pane := a.terminals[a.selected]; a.tabsAvailable() && (pane == nil || pane.hidden) {
 				c.OnShortcut(ui.Cmd, ui.KeyT, func() { a.chooseSessionFor(switchNewTab) })
 				c.OnShortcut(ui.Cmd, ui.KeyD, func() { a.chooseSessionFor(switchBeside) })
 				if len(a.tabs.keys) > 1 {
@@ -194,7 +199,7 @@ func (a *App) sidebarTitleBar(c *ui.Context, expanded bool, toggle func()) {
 }
 
 func (a *App) hasSidePane() bool {
-	return a.filePane != nil || a.results.panel != nil
+	return a.newChat == nil && (a.filePane != nil || a.results.panel != nil)
 }
 
 func (a *App) directoryDrawerOnly() bool {
@@ -236,18 +241,38 @@ func (a *App) effectiveDrawerWidth(total float32) float32 {
 	return w
 }
 
+func inspectorExpandButton(c *ui.Context, expanded *bool) {
+	mark, label := expandMark, "放大面板"
+	if *expanded {
+		mark, label = sidebarMark, "返回分屏"
+	}
+	if iconAction(c, mark, label, label).Clicked() {
+		*expanded = !*expanded
+	}
+}
+
 func (a *App) previewSplit(total float32) float32 {
 	return min(a.fileSplit, a.maxPreviewSplit(total))
 }
 
 func (a *App) maxPreviewSplit(total float32) float32 {
 	p := a.filePane
-	if a.results.panel != nil || p == nil || p.preview == nil || total <= 1 {
+	if total <= 1 {
 		return 100
 	}
-	minWidth := float32(240)
-	if !p.listCollapsed {
-		minWidth += fileListWidthMin + 1
+	// Preserve the saved split when resizing, while leaving enough space for
+	// the file name and navigation buttons beside a readable patch.
+	var minWidth float32
+	switch {
+	case a.resultReviewOpen():
+		minWidth = diffListMin + diffPatchMin + 1
+	case a.results.panel != nil || p == nil || p.preview == nil:
+		return 100
+	default:
+		minWidth = 240
+		if !p.listCollapsed {
+			minWidth += fileListWidthMin + 1
+		}
 	}
 	return max(30, 100*(1-minWidth/(total-1)))
 }
@@ -313,6 +338,21 @@ func (a *App) sessionPanes(c *ui.Context) {
 	}
 	if result == nil && p.scope != a.fileScope() {
 		p = a.showFiles(workspaceFiles)
+	}
+	// Expanding the inspector keeps the reading position and both split
+	// preferences. The normal conversation resumes with the same draft.
+	expandReview := result != nil && result.expanded && a.resultReviewOpen()
+	expandFile := result == nil && p != nil && p.preview != nil && p.expanded
+	if expandReview || expandFile {
+		a.syncConversationFeed()
+		a.syncTurnResults()
+		if result != nil {
+			a.resultReviewWorkspace(c, result)
+		} else {
+			a.filePanelView(c, p)
+		}
+		a.syncFileWatch(a.filePane)
+		return
 	}
 	if result == nil && a.directoryDrawerOnly() {
 		total := a.sessionPanesTotalWidth(c)
@@ -388,6 +428,17 @@ func (a *App) main(c *ui.Context) {
 			a.recapView(c)
 			return
 		}
+		if a.canReturnToRecap() {
+			bar := ui.Row(c).FillWidth().Padding(4, 12).AlignItems(ui.Center).DragWindow()
+			back := false
+			bar.Children(func() {
+				back = ui.Button(c, "返回时间轴").KeyShortcuts(ui.Cmd, ui.KeyBracketLeft).FontSize(12).Padding(4, 9).Tooltip("回到刚才查看的轮次").Clicked()
+			})
+			if back {
+				a.openRecap()
+				return
+			}
+		}
 		if a.detail == nil {
 			if a.reviews.overview.NativeID != "" {
 				a.reviewOverview(c)
@@ -425,7 +476,7 @@ func (a *App) main(c *ui.Context) {
 				if !a.detailLoading && a.detailErr == "" {
 					ui.Row(c).Gap(9).Children(func() {
 						if ui.PrimaryButton(c, "新建对话").Clicked() {
-							a.openNewChat("")
+							a.sidebarNewChat()
 						}
 						if ui.Button(c, "创建工作空间").Clicked() {
 							a.openSettings()

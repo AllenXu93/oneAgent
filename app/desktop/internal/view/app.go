@@ -77,17 +77,17 @@ type App struct {
 	homeFollowedCollapsed bool
 	machines              []model.Machine
 	// windowChoice limits either sidebar view by the last update time.
-	windowChoice      string
-	filterSection     string
-	compactUnreadOpen bool
-	island            agentIsland
-	board             *agentBoard
-	family            familyCache
-	switchRows        []model.Session // stable keyboard targets while the session switcher is open
+	windowChoice  string
+	filterSection string
+	island        agentIsland
+	board         *agentBoard
+	family        familyCache
+	switchRows    []model.Session // stable keyboard targets while the session switcher is open
 	// pickOpen names the select whose panel is open; pickQuery is its search
 	// text, and pickIndex the row the keyboard is on. One select opens at a
 	// time, so the three live here rather than in each caller.
 	pickOpen       string
+	pickReturn     string
 	pickQuery      string
 	pickIndexQuery string
 	pickIndex      int
@@ -136,12 +136,15 @@ type App struct {
 	// its own turns, so it neither disturbs the open conversation nor needs
 	// the reader to pick one first.
 	recap           *recapState
+	recapReturn     *recapState
 	assistant       *assistantState
 	assistantReturn *assistantState
+	assistantDrafts map[string]map[string]*string // host ID, then thread ID
 
 	// newChat is the new-conversation window shown in place of a session.
 	// engines is what this machine's CLIs offer, updated by the daemon inventory feed.
-	newChat *newChatState
+	newChat   *newChatState
+	newDrafts []*newChatState
 	// shells are the sessions this window is starting. Their rows and first
 	// messages show before the source has the session, so a new conversation
 	// opens at once; each one is replaced when its real row arrives.
@@ -184,8 +187,10 @@ type App struct {
 	// window feed, so one push does not start the same read twice.
 	reading map[string]bool
 
-	chat ui.ListState
-	tree ui.ScrollState
+	chat       *ui.ListState
+	chatOwner  string
+	chatPlaces []chatPlace
+	tree       ui.ScrollState
 	// treeScrolls keeps each sidebar arrangement's own place. Switching
 	// between the active list and the workspace tree returns to where that
 	// list was scrolled, rather than carrying one offset into the other.
@@ -204,8 +209,8 @@ type App struct {
 	// The row keeps its anchor while its menu is open, even after the pointer
 	// moves off the row and into the menu.
 	homeMenus map[string]*bool
-	// scrollToLast asks the next frame to put the last turn's header at the
-	// top, rather than the end of a long reply.
+	// scrollToLast opens the conversation at the newest message unless
+	// returning to a saved position or following an explicit link.
 	scrollToLast bool
 
 	// Composer. sessionModel and sessionEffort are what the session says; a
@@ -219,6 +224,7 @@ type App struct {
 	attachmentsFileScroll ui.ScrollState
 	attachmentsScrollKey  string
 	attachmentDrafts      map[string][]string
+	failedSends           map[string][]outgoingMessage
 	imageSendIDs          map[string]imageSendIdentity
 	modelChoice           string
 	effortChoice          string
@@ -336,6 +342,7 @@ func NewDeferred(src source.Source) *App { return newApp(src) }
 func newApp(src source.Source) *App {
 	a := &App{
 		src:              src,
+		chat:             &ui.ListState{},
 		paper:            newPaperReading(src),
 		theme:            normalizePalette(src.Theme(context.Background())),
 		mode:             modeHome,

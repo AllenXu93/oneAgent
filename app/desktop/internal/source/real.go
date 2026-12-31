@@ -303,6 +303,16 @@ func (s *Sessions) Send(ctx context.Context, req SendRequest) (SendResult, error
 	return sendResult(result), nil
 }
 
+// VerifySend looks up an existing request without submitting a second message.
+func (s *Sessions) VerifySend(ctx context.Context, key, id string) (SendResult, error) {
+	result, err := s.checkSendReceipt(ctx, key, id, store.ErrSendUnknown)
+	if err != nil {
+		return SendResult{}, err
+	}
+	s.noteResult(result)
+	return sendResult(result), nil
+}
+
 // A lost response can race the commit of a local or remote receipt.
 // Check the original request under a short independent deadline. Never resend.
 func (s *Sessions) checkSendReceipt(ctx context.Context, key, id string, sendErr error) (daemonapi.FleetSendResult, error) {

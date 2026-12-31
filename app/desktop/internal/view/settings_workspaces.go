@@ -301,6 +301,7 @@ func (a *App) openWorkspaceEdit(w source.Workspace) {
 	}
 	s.wsEditOpen, s.wsEdit = true, w.Name
 	s.wsEditName = w.Name
+	s.wsRenamed, s.wsSavedPaths = false, nil
 	s.wsEditPaths = slices.Clone(w.Directories())
 	s.wsEditGroup = w.GroupID
 	s.wsEditMulti = len(remoteMembers(a.workspaceGroup(w.GroupID), localMachineName(s))) > 0
@@ -331,7 +332,15 @@ func (a *App) workspaceEditDialog(c *ui.Context) {
 	t := c.Theme()
 	ui.Modal(c, &s.wsEditOpen, func() {
 		ui.Text(c, "编辑工作空间").FontSize(15).FontWeight(600)
-		ui.Text(c, "名称和目录一起保存。").FontSize(10.5).TextColor(t.TextMuted)
+		hint := "依次保存名称、目录和多机器设置。"
+		if s.wsRenamed || len(s.wsSavedPaths) > 0 {
+			hint = "已保存名称「" + s.wsEdit + "」"
+			if len(s.wsSavedPaths) > 0 {
+				hint += "和目录"
+			}
+			hint += "。关闭不会撤销已保存的更改。"
+		}
+		ui.Text(c, hint).FontSize(12).TextColor(t.TextMuted).MaxLines(3).Tooltip(hint)
 		ui.TextInput(c, &s.wsEditName).Placeholder("名称").Width(320).Disabled(s.wsSaving)
 		a.workspaceDirectoryInputs(c, s, &s.wsEditPaths, true)
 		a.workspaceMultiEditor(c)
@@ -339,7 +348,13 @@ func (a *App) workspaceEditDialog(c *ui.Context) {
 			if ui.Button(c, "取消").Disabled(s.wsSaving).Clicked() {
 				s.wsEditOpen = false
 			}
-			if ui.PrimaryButton(c, "保存").Disabled(s.wsSaving).Clicked() {
+			label := "保存"
+			if s.wsSaving {
+				label = "正在保存…"
+			} else if s.wsErr != "" && (s.wsRenamed || len(s.wsSavedPaths) > 0) {
+				label = "继续保存"
+			}
+			if ui.PrimaryButton(c, label).Disabled(s.wsSaving).Clicked() {
 				a.saveWorkspaceEdit()
 			}
 		})
@@ -358,7 +373,7 @@ func (a *App) workspaceMultiEditor(c *ui.Context) {
 	s := a.settings
 	t := c.Theme()
 	group := a.workspaceGroup(s.wsEditGroup)
-	ui.Checkbox(c, &s.wsEditMulti, "多机器工作空间")
+	ui.Checkbox(c, &s.wsEditMulti, "多机器工作空间").Disabled(s.wsSaving)
 	if !s.wsEditMulti {
 		return
 	}
@@ -718,6 +733,10 @@ func (a *App) saveWorkspaceEdit() {
 		s.wsErr = "请添加至少一个目录"
 		return
 	}
+	// A partial save is durable. Resume from its actual name and only
+	// write directories again when the user has changed them.
+	savedPaths := slices.Clone(s.wsSavedPaths)
+	accepted := old
 	s.wsSaving, s.wsErr = true, ""
 	a.watching.Add(1)
 	go func() {
@@ -730,6 +749,13 @@ func (a *App) saveWorkspaceEdit() {
 				}
 				s.wsSaving = false
 				s.wsErr = prefix + err.Error()
+				if accepted != old || !slices.Equal(savedPaths, s.wsSavedPaths) {
+					s.wsRenamed = s.wsRenamed || accepted != old
+					s.wsEdit, s.wsSavedPaths = accepted, savedPaths
+					a.reloadWorkspaces()
+					a.reloadList()
+					a.reloadSettings()
+				}
 				if a.win != nil {
 					a.win.Invalidate()
 				}
@@ -740,10 +766,14 @@ func (a *App) saveWorkspaceEdit() {
 				fail("重命名失败: ", err)
 				return
 			}
+			accepted = name
 		}
-		if err := a.src.SaveWorkspaceDirectories(ctx, daemonapi.FleetWorkspaceDirectories{Name: name, Paths: paths}); err != nil {
-			fail("保存目录失败: ", err)
-			return
+		if !slices.Equal(paths, savedPaths) {
+			if err := a.src.SaveWorkspaceDirectories(ctx, daemonapi.FleetWorkspaceDirectories{Name: name, Paths: paths}); err != nil {
+				fail("保存目录失败: ", err)
+				return
+			}
+			savedPaths = paths
 		}
 		if multi && group != "" {
 			if _, err := a.src.MergeWorkspaces(ctx, []string{group}, name); err != nil {
