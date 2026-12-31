@@ -114,6 +114,10 @@ func (h *assistantHost) supervise() {
 		cmd := exec.CommandContext(h.ctx, filepath.Join(h.resources, "node"), filepath.Join(h.resources, "src/main.mjs"))
 		cmd.Dir = h.dir
 		cmd.Env = []string{"HOME=" + h.dir, "PATH=/usr/bin:/bin", "BOT_OWNER=" + assistantlocal.Owner, "BOT_ASSISTANT_SOCKET=" + h.socket, "BOT_DAEMON_SOCKET=" + h.daemonSocket}
+		// Only the explicitly granted Issue reader needs the login user's home.
+		if home, err := os.UserHomeDir(); err == nil {
+			cmd.Env = append(cmd.Env, "BOT_ISSUE_HOME="+home)
+		}
 		// A pipe also reaches EOF on an unclean daemon exit. No inherited keys.
 		pipe, err := cmd.StdinPipe()
 		if err == nil {

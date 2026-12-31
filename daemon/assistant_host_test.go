@@ -218,3 +218,31 @@ func TestAssistantWorkspaceFilter(t *testing.T) {
 		t.Fatal("symlink substitution")
 	}
 }
+
+func TestAssistantCompletionAddresses(t *testing.T) {
+	f, db := newTestFleet(t, nil)
+	ctx := t.Context()
+	local := store.TurnCompletion{Session: "managed-id", Machine: "mac", TurnID: "1", Status: "completed", FinishedAt: time.Now()}
+	if err := db.SaveCompletion(ctx, local, "mac:codex:abc"); err != nil {
+		t.Fatal(err)
+	}
+	remote := local
+	remote.Session = "r:mini:codex:new"
+	remote.Machine = "mini"
+	if err := db.ImportCompletions(ctx, f.completionSource(), store.TurnCompletionPage{Next: 2, Items: []store.TurnCompletion{remote}}); err != nil {
+		t.Fatal(err)
+	}
+	for _, canonical := range []bool{true, false} {
+		page, err := f.turnCompletions(ctx, completionRequest{After: 1, Canonical: canonical})
+		if err != nil || len(page.Items) != 2 {
+			t.Fatalf("%+v %v", page, err)
+		}
+		first, last := local.Session, remote.Session
+		if canonical {
+			first, last = "mac:codex:abc", "mini:codex:new"
+		}
+		if page.Items[0].Session != first || page.Items[1].Session != last {
+			t.Fatal(page.Items)
+		}
+	}
+}

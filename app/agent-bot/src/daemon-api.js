@@ -46,6 +46,6 @@ export function daemonAPI(socketPath) {
     ...reader, endpoint: 'oneagent:local', scope: 'local', targets: [], documents: [],
     attach(bot) { engine = bot.engine },
     inThread: (thread, action) => scope.run(thread, action),
-    completions: after => post('/fleet/turn-completions', { after, limit: 100 }),
+    completions: after => post('/fleet/turn-completions', { after, limit: 100, canonical: true }),
   }
 }

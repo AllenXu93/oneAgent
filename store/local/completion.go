@@ -68,6 +68,16 @@ func (s *Store) ImportCompletions(ctx context.Context, source string, page store
 }
 
 func (s *Store) TurnCompletions(ctx context.Context, after int64, limit int, source string) (store.TurnCompletionPage, error) {
+	return s.completionPage(ctx, after, limit, source, false)
+}
+
+// AssistantCompletions uses the same cursor as desktop notifications, but
+// exposes the immutable upload reference instead of a window-specific key.
+func (s *Store) AssistantCompletions(ctx context.Context, after int64, limit int, source string) (store.TurnCompletionPage, error) {
+	return s.completionPage(ctx, after, limit, source, true)
+}
+
+func (s *Store) completionPage(ctx context.Context, after int64, limit int, source string, canonical bool) (store.TurnCompletionPage, error) {
 	page := store.TurnCompletionPage{Items: []store.TurnCompletion{}, Next: after}
 	limit, err := store.CompletionLimit(after, limit)
 	if err != nil {
@@ -78,7 +88,13 @@ func (s *Store) TurnCompletions(ctx context.Context, after int64, limit int, sou
 		err = s.readDB.QueryRowContext(ctx, `SELECT COALESCE(MAX(seq),0)+1 FROM turn_completions WHERE source IN ('',?)`, source).Scan(&page.Next)
 		return page, err
 	}
-	rows, err := s.readDB.QueryContext(ctx, `SELECT seq+1,session,turn_id,status,title,machine,finished FROM turn_completions WHERE seq>? AND source IN ('',?) ORDER BY seq LIMIT ?`, after-1, source, limit)
+	ref := "session"
+	filter := ""
+	if canonical {
+		ref = "CASE WHEN source='' THEN upload_ref WHEN substr(session,1,2)='r:' THEN substr(session,3) ELSE session END"
+		filter = " AND (source<>'' OR upload_ref<>'')"
+	}
+	rows, err := s.readDB.QueryContext(ctx, `SELECT seq+1,`+ref+`,turn_id,status,title,machine,finished FROM turn_completions WHERE seq>? AND source IN ('',?)`+filter+` ORDER BY seq LIMIT ?`, after-1, source, limit)
 	if err != nil {
 		return page, err
 	}
