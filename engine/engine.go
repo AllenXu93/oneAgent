@@ -45,10 +45,12 @@ const (
 	TypeUsage = "usage"
 )
 
-// Notice kinds a host may render differently from a plain notice.
+// Event kinds a host may render differently.
 const (
 	// NoticeWriterBusy marks a message waiting for Codex to release its writer.
 	NoticeWriterBusy = "writer_busy"
+	// UserSteer is a user message delivered inside the current turn.
+	UserSteer = "steer"
 	// NoticeAttachedFile carries a path recorded separately after the user message.
 	NoticeAttachedFile = "attached_file"
 	// NoticeCompact marks the notice that reports a compaction.
@@ -105,7 +107,7 @@ type Event struct {
 	// ErrorKind names the actionable condition of a TypeError, so a host does not
 	// match the CLI's wording. See the ErrorKind constants; empty is a plain failure.
 	ErrorKind string `json:"error_kind,omitempty"`
-	// Kind is a notice subtype or a tool_use's normalized category (see ToolKind
+	// Kind identifies a user steer, a notice subtype or a tool_use's normalized category (see ToolKind
 	// and ToolKinder). A tool_result carries no Kind; the host correlates it by CallID.
 	Kind string `json:"kind,omitempty"`
 	// Command, Path, Pattern, OldText and NewText are a tool_use's canonical

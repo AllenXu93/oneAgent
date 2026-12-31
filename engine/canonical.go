@@ -73,7 +73,7 @@ func canonicalize(events []Event, window bool) []Event {
 				ordinal++
 				e.Turn = ordinal
 			}
-		case isUser && haveTurnBoundary:
+		case isUser && haveTurnBoundary && e.Kind != UserSteer:
 			ordinal++
 			turn = canonicalTurnID(*e, ordinal, window)
 			open, toolNo = nil, 0

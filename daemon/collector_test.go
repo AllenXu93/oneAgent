@@ -586,3 +586,48 @@ func TestCodexReceiptLinksAnEarlierNativePromptAcrossCollectionBatches(t *testin
 		t.Fatalf("merged message lost its identity, authored text, attachment, or independent send: %+v", page.Events)
 	}
 }
+
+func TestClaudeSteerRepairsCollectedHistory(t *testing.T) {
+	a := newMachine(t, nil, "a")
+	ctx := t.Context()
+	key := local.Key{Engine: "claude", NativeID: "steer"}
+	body := claudeLine("/work", "start") + `{"type":"assistant","timestamp":"2024-01-01T10:00:05Z","message":{"content":"working"}}
+{"type":"queue-operation","operation":"enqueue","content":"如何了"}
+{"type":"queue-operation","operation":"remove","reason":"absorbed_mid_turn","content":"如何了"}
+{"type":"attachment","timestamp":"2024-01-01T10:00:03Z","uuid":"steer-id","attachment":{"type":"queued_command","commandMode":"prompt","origin":{"kind":"human"},"humanTurn":true,"prompt":"如何了"}}
+{"type":"assistant","timestamp":"2024-01-01T10:00:08Z","message":{"content":"done","stop_reason":"end_turn"}}
+`
+	path := a.writeClaude(key.NativeID, body)
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = a.d.db.Commit(ctx, key, local.Step{
+		Path: path, Offset: info.Size(), Size: info.Size(), Updated: info.ModTime(), ModTime: info.ModTime(), Complete: true,
+		Meta:   engine.SessionMeta{CWD: "/work"},
+		Events: []store.Event{{Event: engine.Event{Type: engine.TypeUser, Text: "start"}}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	c := newConversations(a.d.sessions, a.d.db)
+	for pass := 0; pass < 2; pass++ {
+		a.sync()
+		progress, _, err := a.d.db.ProgressOf(ctx, key)
+		if err != nil || progress.Meta.ClaudeSteerVersion != engine.ClaudeSteerVersion {
+			t.Fatalf("checkpoint: %+v %v", progress, err)
+		}
+		raw, err := c.Read(ctx, ConversationRead{ID: "claude:steer", Raw: true})
+		if err != nil || len(raw.Events) != 4 {
+			t.Fatalf("read: %+v %v", raw.Events, err)
+		}
+		for i, want := range []string{"start", "working", "如何了", "done"} {
+			if e := raw.Events[i]; e.Text != want || e.TurnID != raw.Events[0].TurnID || (i == 2 && e.Kind != engine.UserSteer) {
+				t.Fatalf("order or turn changed: %+v", raw.Events)
+			}
+		}
+		page, err := c.Read(ctx, ConversationRead{ID: "claude:steer", View: session.ViewSummary})
+		if err != nil || len(page.Turns) != 1 || len(page.Turns[0].Steers) != 1 || page.Turns[0].Steers[0].Text != "如何了" {
+			t.Fatalf("summary: %+v %v", page.Turns, err)
+		}
+	}
+}

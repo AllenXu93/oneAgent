@@ -128,8 +128,23 @@ func (d *daemon) collectFile(ctx context.Context, source collect.Source, key loc
 	// Existing rows only need their header refreshed. Keep their read offset and
 	// parsed events: replaying an entire rollout can be expensive and is unnecessary.
 	metadataChanged := false
+	if source.Engine == "claude" && have.Offset > 0 && !have.Excluded && have.Meta.ClaudeSteerVersion < engine.ClaudeSteerVersion {
+		replay, err := nativeNeedsReplay(ctx, source, have.Offset, func(line []byte) bool {
+			return engine.ClaudeSteerNeedsReplay(line, source.Parent != "")
+		})
+		if err != nil {
+			return err
+		}
+		if replay {
+			return d.replaceNative(ctx, source, key, have, info, identity, resolver)
+		}
+		have.Meta.ClaudeSteerVersion = engine.ClaudeSteerVersion
+		metadataChanged = true
+	}
 	if source.Engine == "codex" && have.Offset > 0 && !have.Excluded && have.Meta.CodexRolloutVersion < engine.CodexRolloutVersion {
-		replay, err := codexRolloutReplay(ctx, source, have.Offset, have.Meta.CodexRolloutVersion)
+		replay, err := nativeNeedsReplay(ctx, source, have.Offset, func(line []byte) bool {
+			return engine.CodexRolloutNeedsReplay(line, have.Meta.CodexRolloutVersion)
+		})
 		if err != nil {
 			return err
 		}
@@ -251,6 +266,9 @@ func (d *daemon) readNative(ctx context.Context, source collect.Source, key loca
 			if source.Engine == "agy" && source.Parent == "" {
 				meta.AgyToolOutputVersion = engine.AgyToolOutputVersion
 			}
+			if source.Engine == "claude" {
+				meta.ClaudeSteerVersion = engine.ClaudeSteerVersion
+			}
 			if source.Engine == "codex" {
 				meta.CodexRolloutVersion = engine.CodexRolloutVersion
 			}
@@ -351,12 +369,8 @@ func (d *daemon) publishNative(key local.Key) {
 	d.bus.PublishConversations(key.Engine + ":" + key.NativeID)
 }
 
-func codexRolloutReplay(ctx context.Context, source collect.Source, offset int64, version int) (bool, error) {
-	driver, err := engine.Lookup("codex")
-	if err != nil {
-		return false, err
-	}
-	in, err := driver.Sessions().Open(source.Path)
+func nativeNeedsReplay(ctx context.Context, source collect.Source, offset int64, match func([]byte) bool) (bool, error) {
+	in, err := collect.Open(source)
 	if err != nil {
 		return false, err
 	}
@@ -370,7 +384,7 @@ func codexRolloutReplay(ctx context.Context, source collect.Source, offset int64
 		if err != nil {
 			return false, err
 		}
-		if engine.CodexRolloutNeedsReplay(line, version) {
+		if match(line) {
 			return true, nil
 		}
 	}

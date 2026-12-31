@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"bytes"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -8,9 +9,27 @@ import (
 	"strings"
 	"time"
 	"unicode"
+
+	"github.com/AllenXu93/oneAgent/engine/driver/claude"
 )
 
 type claudeSessions struct{ plainFiles }
+
+// ClaudeSteerVersion marks transcripts checked for mid-turn prompts.
+const ClaudeSteerVersion = 1
+
+func ClaudeSteerNeedsReplay(line []byte, subagent bool) bool {
+	if !bytes.Contains(line, []byte(`"queued_command"`)) {
+		return false
+	}
+	var row struct {
+		Type                string
+		IsMeta, IsSidechain bool
+		Attachment          claude.Attachment
+	}
+	return json.Unmarshal(line, &row) == nil && row.Type == "attachment" && !row.IsMeta &&
+		(!row.IsSidechain || subagent) && row.Attachment.IsSteer()
+}
 
 func (claudeSessions) WatchPlan() SessionWatchPlan {
 	return SessionWatchPlan{
@@ -60,11 +79,11 @@ func (claudeSessions) ParseLine(line []byte, meta *SessionMeta) ([]Event, time.T
 		CWD       string `json:"cwd"`
 		// UUID is the message's ID in Claude's transcript, which is what
 		// --resume-session-at takes.
-		UUID        string                          `json:"uuid"`
-		IsSidechain bool                            `json:"isSidechain"`
-		Attachment  struct{ Type, Filename string } `json:"attachment"`
-		IsMeta      bool                            `json:"isMeta"`
-		APIError    bool                            `json:"isApiErrorMessage"`
+		UUID        string            `json:"uuid"`
+		IsSidechain bool              `json:"isSidechain"`
+		Attachment  claude.Attachment `json:"attachment"`
+		IsMeta      bool              `json:"isMeta"`
+		APIError    bool              `json:"isApiErrorMessage"`
 		// Claude Code names a session in its own transcript: custom-title when someone
 		// sets the name (--name, /rename), ai-title when it generates one.
 		CustomTitle string `json:"customTitle"`
@@ -92,7 +111,24 @@ func (claudeSessions) ParseLine(line []byte, meta *SessionMeta) ([]Event, time.T
 	at := parseTime(row.Timestamp)
 	switch row.Type {
 	case "attachment":
-		if !row.IsMeta && (!row.IsSidechain || meta.Subagent) && row.Attachment.Type == "file" && filepath.IsAbs(row.Attachment.Filename) {
+		if row.IsMeta || (row.IsSidechain && !meta.Subagent) {
+			return nil, at
+		}
+		if row.Attachment.IsSteer() {
+			// rendered contains a system reminder wrapping the same message.
+			// Read only the original prompt and preserve the attachment UUID.
+			var text strings.Builder
+			for _, event := range claudeEvents("user", row.Attachment.Prompt) {
+				if event.Type == TypeUser {
+					text.WriteString(event.Text)
+				}
+			}
+			if strings.TrimSpace(text.String()) != "" {
+				meta.State = StateOpen
+				return []Event{{Type: TypeUser, Kind: UserSteer, Text: text.String(), NativeMessageID: row.UUID}}, at
+			}
+		}
+		if row.Attachment.Type == "file" && filepath.IsAbs(row.Attachment.Filename) {
 			return []Event{{Type: TypeNotice, Kind: NoticeAttachedFile, Text: row.Attachment.Filename}}, at
 		}
 		return nil, at

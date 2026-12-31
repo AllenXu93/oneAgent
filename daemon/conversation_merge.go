@@ -243,7 +243,7 @@ func reconcileConversation(native, worker []observedEvent, latest session.Sessio
 						// The next native prompt is the boundary in that file.
 						nextEnd := len(native)
 						for k := j + 1; k < len(native); k++ {
-							if native[k].event.Type == engine.TypeUser {
+							if native[k].event.Type == engine.TypeUser && native[k].event.Kind != engine.UserSteer {
 								nextEnd = k
 								break
 							}
@@ -253,7 +253,8 @@ func reconcileConversation(native, worker []observedEvent, latest session.Sessio
 						}
 						e.Text = nativePromptImages(e.Text, native[j].event.Text)
 						for k := j; k < nativeTurnEnd; k++ {
-							covered[k] = owned[native[k].event.Type]
+							ne := native[k].event
+							covered[k] = owned[ne.Type] && ne.Kind != engine.UserSteer
 						}
 					}
 					nativeSeek = j + 1
@@ -276,6 +277,17 @@ func reconcileConversation(native, worker []observedEvent, latest session.Sessio
 		}
 
 		if nativeStart >= 0 {
+			// Only suppress an actual echo of a worker steer. The opening
+			// prompt alone does not own all mid-turn user messages.
+			var steers map[string]int
+			for _, item := range turnEvents[1:] {
+				if item.Event.Type == engine.TypeUser {
+					if steers == nil {
+						steers = map[string]int{}
+					}
+					steers[item.Event.Text]++
+				}
+			}
 			// Any native row inside the matched turn slice that was neither
 			// directly matched nor covered (for example a native-only usage or
 			// notice row) belongs to this turn and stays inside its boundary.
@@ -292,6 +304,10 @@ func reconcileConversation(native, worker []observedEvent, latest session.Sessio
 					continue
 				}
 				ne := native[k].event
+				if ne.Kind == engine.UserSteer && steers[ne.Text] > 0 {
+					steers[ne.Text]--
+					continue
+				}
 				if turnID != "" && ne.TurnID == "" {
 					ne.TurnID = turnID
 					if turnNo != 0 && ne.Turn == 0 {
@@ -350,7 +366,7 @@ func reconcileConversation(native, worker []observedEvent, latest session.Sessio
 			if latest.Engine == "codex" && strings.HasPrefix(e.ClientMessageID, "oneagent-") && len(byClientID[e.ClientMessageID]) == 1 {
 				e.MessageID = store.MessageIdentity("client/" + e.ClientMessageID)
 			}
-			if e.Type == engine.TypeUser && currentNative != nil {
+			if e.Type == engine.TypeUser && e.Kind != engine.UserSteer && currentNative != nil {
 				flushNative()
 			}
 			if currentNative == nil {
@@ -471,7 +487,7 @@ func nativePromptCandidates(native []observedEvent, candidates []int, turn []obs
 	count := 0
 	for _, j := range candidates {
 		e := native[j].event
-		if j < seek || e.Time.Before(start) || e.Time.After(limit) {
+		if e.Kind == engine.UserSteer || j < seek || e.Time.Before(start) || e.Time.After(limit) {
 			continue
 		}
 		if prompt.NativeMessageID != "" && e.NativeMessageID == prompt.NativeMessageID {
@@ -505,9 +521,8 @@ func nativePromptCandidates(native []observedEvent, candidates []int, turn []obs
 	}
 	seen := map[string]bool{}
 	for _, entry := range turn[1:] {
-		// A steer sent while the turn runs is a worker-only user message for
-		// CLIs like Claude/Codex, and a native USER_EXPLICIT row for AGY. It
-		// must not end the evidence that links the opening prompt to native.
+		// A steer may also appear in the native transcript. It must not
+		// end the evidence that links the opening prompt to native.
 		if entry.event.Type == engine.TypeUser {
 			continue
 		}
@@ -527,7 +542,7 @@ func nativePromptCandidates(native []observedEvent, candidates []int, turn []obs
 		}
 	}
 	for _, entry := range native[match+1:] {
-		if entry.event.Type == engine.TypeUser {
+		if entry.event.Type == engine.TypeUser && entry.event.Kind != engine.UserSteer {
 			break
 		}
 		if seen[eventMatch(entry.event, engineID)] {

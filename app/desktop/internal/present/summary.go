@@ -79,7 +79,21 @@ func Summaries(d *model.Detail, rows []turnview.TurnView, loaded map[string]*mod
 				// The latest frame extended a turn whose prompt lives above
 				// the event window. Keep its prompt and the new live blocks.
 				live := *t
-				live.Blocks = append([]*model.Block{summary.Blocks[0]}, t.Blocks...)
+				prefix := []*model.Block{summary.Blocks[0]}
+				// The tail may start after one or more intervening prompts.
+				// Stop at the first overlap, preserving each message ID once.
+				for _, b := range summary.Blocks[1:] {
+					if b.Kind != model.BlockUser {
+						continue
+					}
+					if b.MessageID == "" || slices.ContainsFunc(t.Blocks, func(live *model.Block) bool {
+						return live.MessageID == b.MessageID
+					}) {
+						break
+					}
+					prefix = append(prefix, b)
+				}
+				live.Blocks = append(prefix, t.Blocks...)
 				t = &live
 			}
 		}

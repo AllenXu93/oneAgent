@@ -143,3 +143,26 @@ func TestSummaryPreservesImageOnlyPrompt(t *testing.T) {
 		t.Fatalf("prompt lost: %+v", prompt)
 	}
 }
+
+func TestSummaryKeepsSteersAroundLatestReply(t *testing.T) {
+	events := engine.Canonicalize([]engine.Event{
+		{Type: engine.TypeUser, Text: "start"},
+		{Type: engine.TypeToolUse, Tool: "shell"},
+		{Type: engine.TypeUser, Kind: engine.UserSteer, Text: "first", MessageID: "before"},
+		{Type: engine.TypeToolResult, Output: "ok"},
+		{Type: engine.TypeAssistant, Text: "working"},
+		{Type: engine.TypeUser, Kind: engine.UserSteer, Text: "second", MessageID: "after"},
+		{Type: engine.TypeUser, Text: "next"},
+	})
+	if events[1].CallID == "" || events[3].CallID != events[1].CallID || events[5].TurnID != events[0].TurnID || events[6].TurnID == events[5].TurnID {
+		t.Fatalf("steer split the turn: %+v", events)
+	}
+	rows := Summarize(Build(events, "", ""))
+	if len(rows) != 2 || len(rows[0].Steers) != 2 {
+		t.Fatal(rows)
+	}
+	blocks := SummaryTurn(rows[0]).Blocks
+	if len(blocks) != 4 || blocks[0].Text != "start" || blocks[1].MessageID != "before" || blocks[2].Text != "working" || blocks[3].MessageID != "after" {
+		t.Fatalf("missing or displaced prompt: %+v", blocks)
+	}
+}
