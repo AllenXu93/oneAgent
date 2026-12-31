@@ -29,7 +29,7 @@ Postgres：daemon 用本机 SQLite 回答本地 session，需要访问其他机�
 
 ## 运行
 
-mygo v0.8 要求 Go 1.27.3，而仓库根模块停在 Go 1.26。本目录是独立 module，
+桌面模块使用 mygo v0.9，要求 Go 1.27.3，而仓库根模块停在 Go 1.26。本目录是独立 module，
 用 `replace` 引用根模块，运行和构建时让 Go 自动取版本：
 
 ```sh

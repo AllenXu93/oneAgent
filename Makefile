@@ -18,10 +18,19 @@ export GOARCH CGO_ENABLED GOTOOLCHAIN
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo devel)
 LDFLAGS := -X github.com/AllenXu93/oneAgent/cli.versionStamp=$(VERSION)
 
-.PHONY: build install test race vet fmt desktop
+.PHONY: build install test race vet fmt desktop web build-web
 
 build:
 	$(GO) build -trimpath -ldflags '$(LDFLAGS)' -o $(BIN) ./cmd/oneagent
+
+# The Go embed step must run after Vite has produced the client.
+web:
+	npm --prefix web ci --ignore-scripts
+	npm --prefix web run build
+	test -s gateway/webdist/index.html
+
+build-web: web
+	$(MAKE) build
 
 install:
 	$(GO) install -trimpath -ldflags '$(LDFLAGS)' ./cmd/oneagent

@@ -67,6 +67,8 @@ make build
 ./oneagent cli usage claude
 ```
 
+要使用内嵌网页端，请安装 Node.js 24 和 npm，改用 `make build-web`。默认沿用原生权限设置。会话可能包含代码和工具输出，开启跨机同步前请阅读[安全说明](SECURITY.md)。
+
 ### 常用命令
 
 ```sh
@@ -99,7 +101,7 @@ make build
 
 - **后台采集**：运行 `./oneagent daemon` 自动采集原生 CLI 会话；执行 `./oneagent daemon install` 安装为登录服务（macOS 为 launchd，Linux 为 systemd 用户单元；无常驻登录会话的 Linux 主机执行一次 `loginctl enable-linger $USER`），移除用 `./oneagent daemon uninstall`。
 - **桌面端与手机端**：桌面端在 `app/desktop` 下执行 `GOTOOLCHAIN=auto go run .`；手机端在 `mobile` 下执行 `npm install && npx expo start --ios`。
-- **自托管网关**：参考 [config.example.toml](config.example.toml) 配置 `~/.config/oneagent/config.toml` 后启动 `./oneagent serve --listen 127.0.0.1:8787`，即可连接手机、网页端与其他开发机。
+- **自托管网关**：用 `./oneagent serve token` 为每台设备分别生成令牌，参考[配置样例](config.example.toml)设置后运行 `./oneagent serve --listen 127.0.0.1:8787`。此地址仅限本机，手机和其他机器请使用[自己的 HTTPS 网关](docs/mobile-gateway.md)。
 
 完整命令、参数与跨机工作区交接说明见 [docs/usage.md](docs/usage.md) 和 [docs/工作区交接指南.md](docs/工作区交接指南.md)。
 
@@ -135,4 +137,4 @@ flowchart LR
 
 ---
 
-[使用指南](docs/usage.md) · [工作区交接](docs/工作区交接指南.md) · [项目记忆](docs/project-memory.md) · [SuperAgent 助理](docs/assistant-runtime.md) · [网关配置](docs/mobile-gateway.md) · [架构设计](docs/architecture.md) · [Go SDK](docs/sdk.md) · [文档索引](docs/INDEX.md) · [MIT 许可证](LICENSE)
+[使用指南](docs/usage.md) · [工作区交接](docs/工作区交接指南.md) · [项目记忆](docs/project-memory.md) · [SuperAgent 助理](docs/assistant-runtime.md) · [网关配置](docs/mobile-gateway.md) · [架构设计](docs/architecture.md) · [Go SDK](docs/sdk.md) · [文档索引](docs/INDEX.md) · [安全说明](SECURITY.md) · [参与贡献](CONTRIBUTING.md) · [MIT 许可证](LICENSE)

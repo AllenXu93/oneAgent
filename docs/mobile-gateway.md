@@ -159,12 +159,10 @@ macbook = { secret = "", ingest = true, machine = "macbook" }
 `web/` 是 Svelte + Vite 的单页应用，构建产物写到 `gateway/webdist/`，由 `gateway/web.go` 用 `//go:embed` 打进二进制。一个 `oneagent serve` 同时提供 API 和界面，不需要单独的 web 服务器。
 
 ```bash
-npm --prefix web install
-npm --prefix web run build     # 生成 gateway/webdist/，再编译 Go 即可内嵌
-go build ./...
+make build-web                # 使用 Node.js 24 和 npm 构建前端，再将它嵌入 ./oneagent
 
 # 开发时：Vite 代理 /v1 到本地网关
-oneagent serve --listen 127.0.0.1:8787
+./oneagent serve --listen 127.0.0.1:8787
 npm --prefix web run dev       # http://localhost:5173/app/
 ```
 

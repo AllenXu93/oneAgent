@@ -8,6 +8,10 @@
 version: 2
 project_name: oneagent
 
+before:
+  hooks:
+    - make web
+
 builds:
   - id: oneagent
     main: ./cmd/oneagent
@@ -35,6 +39,14 @@ archives:
       - README.md
       - README_zh.md
       - config.example.toml
+      - SECURITY.md
+      - CONTRIBUTING.md
+      - app/desktop/README.md
+      - mobile/README.md
+      - docs/*.md
+      - docs/modules/*.md
+      - docs/images/oneagent-*.png
+      - docs/images/oneagent-*.webp
 
 checksum:
   name_template: checksums.txt

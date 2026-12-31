@@ -67,6 +67,8 @@ make build
 ./oneagent cli usage claude
 ```
 
+For the embedded web client, install Node.js 24 and npm and use `make build-web`. Native permission settings apply by default. Sessions can contain code and tool output. Read the [security guide](SECURITY.md) before enabling remote sync.
+
 ### Everyday commands
 
 ```sh
@@ -99,7 +101,7 @@ make build
 
 - **Background collection**: Run `./oneagent daemon` to index native CLI sessions automatically. Register it as a login service with `./oneagent daemon install` (launchd on macOS, systemd user unit on Linux; on headless Linux hosts run `loginctl enable-linger $USER` once so it stays active after logout) and remove it with `./oneagent daemon uninstall`.
 - **Desktop and mobile**: Run desktop with `cd app/desktop && GOTOOLCHAIN=auto go run .`, or start mobile with `cd mobile && npm install && npx expo start --ios`.
-- **Self-hosted gateway**: Configure `~/.config/oneagent/config.toml` from [config.example.toml](config.example.toml) and run `./oneagent serve --listen 127.0.0.1:8787` to connect mobile, web and remote devboxes.
+- **Self-hosted gateway**: Run `./oneagent serve token` once per device. Follow the [configuration example](config.example.toml) and start `./oneagent serve --listen 127.0.0.1:8787` for local access. For phones and other machines, use [your own HTTPS gateway](docs/mobile-gateway.md).
 
 See [docs/usage.md](docs/usage.md) and [docs/工作区交接指南.md](docs/工作区交接指南.md) for the full command reference and cross-CLI workspace handoff guide.
 
@@ -135,4 +137,4 @@ flowchart LR
 
 ---
 
-[User guide](docs/usage.md) · [Workspace handoff](docs/工作区交接指南.md) · [Project memory](docs/project-memory.md) · [SuperAgent assistant](docs/assistant-runtime.md) · [Gateway setup](docs/mobile-gateway.md) · [Architecture](docs/architecture.md) · [Go SDK](docs/sdk.md) · [Documentation index](docs/INDEX.md) · [MIT license](LICENSE)
+[User guide](docs/usage.md) · [Workspace handoff](docs/工作区交接指南.md) · [Project memory](docs/project-memory.md) · [SuperAgent assistant](docs/assistant-runtime.md) · [Gateway setup](docs/mobile-gateway.md) · [Architecture](docs/architecture.md) · [Go SDK](docs/sdk.md) · [Documentation index](docs/INDEX.md) · [Security](SECURITY.md) · [Contributing](CONTRIBUTING.md) · [MIT license](LICENSE)

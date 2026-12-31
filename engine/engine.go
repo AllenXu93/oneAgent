@@ -619,8 +619,8 @@ func ProjectSkillDirs(d Driver, cwd string) []string {
 	return nil
 }
 
-// Driver adapts one agent CLI. All drivers run without approvals for now. A later
-// approval mode belongs in an optional interface, the way Steer is optional.
+// Driver adapts one agent CLI. Drivers honor the request's interactive and
+// no-tools settings before considering an explicit local permission bypass.
 type Driver interface {
 	ID() string // "claude"
 	DisplayName() string
