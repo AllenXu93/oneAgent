@@ -231,7 +231,8 @@ func (a *App) btwPane(c *ui.Context, p *btwQuestion) {
 				turn := p.turns[i]
 				ui.Column(c).FillWidth().Gap(12).Padding(12, 0).Children(func() {
 					ui.Column(c).AlignSelf(ui.End).MaxWidthPercent(88).Background(a.colors(c).bubble).Radius(12).Padding(9, 12).Children(func() {
-						ui.Text(c, turn.question).FontSize(13).Selectable()
+						defer userMarkdown(&p.renderer)()
+						markdown.View(c, turn.question, &p.renderer).FillWidth()
 					})
 					if turn.answer != "" {
 						markdown.View(c, turn.answer, &p.renderer).FillWidth()
@@ -272,7 +273,9 @@ func (a *App) btwPane(c *ui.Context, p *btwQuestion) {
 					}
 					return false
 				})
+				markdownButton := a.markdownTools(c, input, &p.draft)
 				ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
+					markdownButton()
 					ui.Icon(c, branchMark).Size(13, 13).TextColor(t.TextMuted)
 					ui.Text(c, "独立分支").FontSize(11.5).TextColor(t.TextMuted)
 					ui.Spacer(c)

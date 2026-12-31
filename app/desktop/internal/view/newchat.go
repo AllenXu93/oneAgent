@@ -544,9 +544,11 @@ func (a *App) newChatView(c *ui.Context) {
 						ta = a.applySlashCaret(ta)
 						a.slashMenu(c, ta, agentName, items, &nc.Draft)
 						a.quotaMenu(c, ta, nc.Engine)
+						markdownButton := a.markdownTools(c, ta, &nc.Draft)
 
 						if nc.forkFrom != "" {
 							ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
+								markdownButton()
 								ui.Text(c, a.forkContext(nc)).FontSize(10.5).TextColor(t.TextMuted).SingleLine().Grow(1).MinWidth(0).Tooltip(nc.Dir)
 								a.newChatSendButton(c, nc)
 							})
@@ -556,6 +558,7 @@ func (a *App) newChatView(c *ui.Context) {
 									a.attachButtonFor(c, nc)
 									a.pasteImageButtonFor(c, nc)
 								}
+								markdownButton()
 							}, func() {
 								a.newChatEngineChip(c, nc)
 								a.newChatModelChip(c, nc)

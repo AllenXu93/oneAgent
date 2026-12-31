@@ -337,13 +337,8 @@ func (a *App) previewMessages(c *ui.Context, p *sideConversation) {
 							msg = "附件消息"
 						}
 						ui.Column(c).AlignSelf(ui.End).MaxWidthPercent(83).Background(a.colors(c).bubble).Radius(12).Padding(9, 12).Children(func() {
-							label := ui.Text(c, msg).FontSize(13).Selectable()
-							if a.display.Appearance.FontSize != 0 {
-								label.FontSize(p.md.Theme.FontSize)
-							}
-							if a.display.Appearance.Monospace {
-								label.Font("monospace")
-							}
+							defer userMarkdown(&p.md)()
+							markdown.View(c, msg, &p.md).FillWidth()
 						})
 					case model.BlockAssistant:
 						if b.Text != "" {

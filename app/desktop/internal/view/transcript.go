@@ -775,6 +775,7 @@ func (a *App) block(c *ui.Context, v transcriptView, b *model.Block) {
 	t := c.Theme()
 	switch b.Kind {
 	case model.BlockUser:
+		defer userMarkdown(v.md)()
 		// The prompt is a tinted bubble on the right. Pictures take the
 		// place of the paths the CLI records for them, and the message's
 		// actions sit under it.

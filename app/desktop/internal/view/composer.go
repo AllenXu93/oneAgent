@@ -348,6 +348,7 @@ func (a *App) composer(c *ui.Context) {
 				a.watchPanel(c, ta)
 			}
 
+			markdownButton := a.markdownTools(c, ta, &a.draft)
 			hasDraft := strings.TrimSpace(a.draft) != "" || !preparing && (len(a.quotes) > 0 || len(a.attachments) > 0)
 			canSend := !inflight && hasDraft
 			if preparing {
@@ -357,6 +358,7 @@ func (a *App) composer(c *ui.Context) {
 			attachmentActions := func() {
 				a.attachButton(c)
 				a.pasteImageButton(c)
+				markdownButton()
 				if !preparing {
 					a.conversationActions(c, s)
 				}
