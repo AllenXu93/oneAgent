@@ -1222,16 +1222,13 @@ func eventSignature(events []engine.Event) string {
 
 func receiptLabel(mode string) string {
 	switch mode {
-	case "":
+	case "", "started", "done":
+		// The transcript already shows ordinary turn progress.
 		return ""
 	case "queued":
 		return "已排队，本轮结束后运行"
 	case "steered":
 		return "已加入本轮"
-	case "started":
-		return "已开始"
-	case "done":
-		return "已完成"
 	default:
 		return mode
 	}

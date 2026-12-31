@@ -104,6 +104,19 @@ func TestQueueRowBecomesTheTranscriptTurn(t *testing.T) {
 	}
 }
 
+func TestComposerSendReceipts(t *testing.T) {
+	for _, tc := range []struct{ mode, want string }{
+		{"started", ""},
+		{"done", ""},
+		{"queued", "已排队，本轮结束后运行"},
+		{"steered", "已加入本轮"},
+	} {
+		if got := receiptLabel(tc.mode); got != tc.want {
+			t.Errorf("receiptLabel(%q) = %q, want %q", tc.mode, got, tc.want)
+		}
+	}
+}
+
 func TestLateQueueReceiptDoesNotReviveStartedMessage(t *testing.T) {
 	receipt := make(chan struct{})
 	acknowledge := sync.OnceFunc(func() { close(receipt) })
@@ -125,7 +138,7 @@ func TestLateQueueReceiptDoesNotReviveStartedMessage(t *testing.T) {
 	}
 	acknowledge()
 	app.watching.Wait()
-	if len(app.pendings(key)) != 0 || app.echo[key].Text != "" || app.receipt != receiptLabel("started") || app.scrollToLast {
+	if len(app.pendings(key)) != 0 || app.echo[key].Text != "" || app.receipt != "" || app.scrollToLast {
 		t.Fatalf("late receipt disturbed the transcript: pending=%+v echo=%+v receipt=%q scroll=%v",
 			app.pendings(key), app.echo[key], app.receipt, app.scrollToLast)
 	}
