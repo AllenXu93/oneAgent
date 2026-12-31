@@ -70,6 +70,11 @@ func (a *App) turn(c *ui.Context, v transcriptView, t *model.Turn) {
 	}
 
 	a.turnColumn(c).Children(func() {
+		if running && !t.Summary && v.detail.Session.Engine == "codex" && hasTool(hidden) {
+			a.liveSteps(c, v, t, messages, hiddenSet)
+			a.resultEntry(c, t, running)
+			return
+		}
 		if a.pairPaperMessages(c, v, t, running, hidden, messages, traceAt) {
 			a.resultEntry(c, t, running)
 			return
@@ -240,10 +245,13 @@ func (a *App) trace(c *ui.Context, v transcriptView, t *model.Turn, running bool
 			t.Open = !t.Open
 		}
 	}
-	if !foldable || !t.Open || t.Summary {
-		return
+	if foldable && t.Open && !t.Summary {
+		a.expandedSteps(c, v, hidden, &t.Open)
 	}
+}
 
+func (a *App) expandedSteps(c *ui.Context, v transcriptView, hidden []*model.Block, open *bool) {
+	tm := c.Theme()
 	ui.Column(c).FillWidth().Padding(2, 0, 4, 0).Clip().Children(func() {
 		ui.Row(c).FillWidth().Padding(2, 2, 2, 2).Children(func() {
 			ui.Text(c, stepsLabel(hidden)).FontSize(10.5).TextColor(tm.TextMuted).SingleLine()
@@ -267,7 +275,7 @@ func (a *App) trace(c *ui.Context, v transcriptView, t *model.Turn, running bool
 				ui.Text(c, "收起").FontSize(10.5).TextColor(tm.TextMuted)
 			})
 			if btn.Clicked() {
-				t.Open = false
+				*open = false
 			}
 		})
 	})

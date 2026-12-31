@@ -2735,6 +2735,15 @@ const resultTurnImagesFrom = `FROM conversation_events e JOIN json_each(NULLIF(e
 		CROSS JOIN result_assets a ON a.session=e.conversation AND a.id=json_extract(p.value,'$.attachment_id')
 		WHERE e.conversation=? AND e.event <> '' AND json_extract(e.event,'$.turn_id')=?`
 
+// HasResultTurnImage checks an occurrence against the same journal as the
+// summary. Native assets can be collected before a history turn ID exists.
+func (s *Store) HasResultTurnImage(ctx context.Context, session, turn, id string) (bool, error) {
+	var exists bool
+	err := s.readDB.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 `+resultTurnImagesFrom+` AND a.id=?)`,
+		session, turn, id).Scan(&exists)
+	return exists, err
+}
+
 // ResultTurnImages returns occurrence IDs in message order. The JSON event
 // journal is the authority for ordering and turn association after reconciliation.
 func (s *Store) ResultTurnImages(ctx context.Context, session, turn string) ([]turnresult.Asset, error) {

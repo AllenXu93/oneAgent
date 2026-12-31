@@ -315,9 +315,10 @@ func preserveOpen(old, next *model.Detail) {
 	if old == nil || next == nil || old.Session.Key != next.Session.Key {
 		return
 	}
+	type toolState struct{ step, group bool }
 	type turnState struct {
 		open     bool
-		tools    map[string]bool
+		tools    map[string]toolState
 		thinking []bool
 	}
 	states := make(map[string]*turnState, len(old.Turns))
@@ -326,12 +327,13 @@ func preserveOpen(old, next *model.Detail) {
 		if key == "" {
 			key = "#" + strconv.Itoa(i)
 		}
-		st := &turnState{open: turn.Open, tools: map[string]bool{}}
+		st := &turnState{open: turn.Open, tools: map[string]toolState{}}
 		for _, block := range turn.Blocks {
 			switch {
 			case block.Kind == model.BlockTool && block.Tool != nil:
-				if block.Open {
-					st.tools[block.Tool.CallID+"|"+block.Tool.Name+"|"+block.Tool.Summary] = true
+				if block.Open || block.Tool.Open {
+					key := block.Tool.CallID + "|" + block.Tool.Name + "|" + block.Tool.Summary
+					st.tools[key] = toolState{block.Open, block.Tool.Open}
 				}
 			case block.Kind == model.BlockThinking:
 				st.thinking = append(st.thinking, block.Open)
@@ -353,7 +355,8 @@ func preserveOpen(old, next *model.Detail) {
 		for _, block := range turn.Blocks {
 			switch {
 			case block.Kind == model.BlockTool && block.Tool != nil:
-				block.Open = st.tools[block.Tool.CallID+"|"+block.Tool.Name+"|"+block.Tool.Summary]
+				state := st.tools[block.Tool.CallID+"|"+block.Tool.Name+"|"+block.Tool.Summary]
+				block.Open, block.Tool.Open = state.step, state.group
 			case block.Kind == model.BlockThinking:
 				if n < len(st.thinking) {
 					block.Open = st.thinking[n]

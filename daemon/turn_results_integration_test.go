@@ -48,6 +48,49 @@ import (
 	"github.com/AllenXu93/oneAgent/workspace"
 )
 
+func TestNativeHistoryImageWithoutStoredTurn(t *testing.T) {
+	ctx := context.Background()
+	f, db := newTestFleet(t, nil)
+	key := local.Key{Engine: "codex", NativeID: "history-image"}
+	ref := key.Engine + ":" + key.NativeID
+	var data bytes.Buffer
+	if err := png.Encode(&data, image.NewRGBA(image.Rect(0, 0, 2, 2))); err != nil {
+		t.Fatal(err)
+	}
+	cwd := t.TempDir()
+	if err := os.WriteFile(filepath.Join(cwd, "clipboard.png"), data.Bytes(), 0600); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	event := engine.Event{Time: now, Type: engine.TypeUser, Text: "question\n\n![image](clipboard.png)"}
+	if err := db.Commit(ctx, key, local.Step{Path: "thread.jsonl", Offset: 1, Complete: true, Updated: now,
+		Meta: engine.SessionMeta{CWD: cwd}, Events: []store.Event{{Offset: 1, Event: event}}}); err != nil {
+		t.Fatal(err)
+	}
+	transcript, err := f.conversations.Read(ctx, ConversationRead{ID: ref, Raw: true})
+	if err != nil || len(transcript.Events) != 1 || len(transcript.Events[0].Parts) != 2 {
+		t.Fatalf("transcript: %+v %v", transcript, err)
+	}
+	e := transcript.Events[0]
+	id := e.Parts[1].AttachmentID
+	if !turnresult.ValidID(e.TurnID) || e.Parts[1].Status != "ready" {
+		t.Fatalf("expected a ready history image: %+v", e)
+	}
+	q := f.resultQueries()
+	req := turnresult.Request{Key: ref, TurnID: e.TurnID, AssetID: id}
+	for _, thumb := range []bool{true, false} {
+		req.Thumbnail = thumb
+		r, err := q.read(ctx, req)
+		if err != nil || r.Content == nil || len(r.Content.Data) == 0 || (!thumb && !bytes.Equal(r.Content.Data, data.Bytes())) {
+			t.Fatalf("history image (thumbnail=%t): %+v %v", thumb, r.Content, err)
+		}
+	}
+	req.TurnID = "history_other_turn"
+	if _, err := q.read(ctx, req); !errors.Is(err, turnresult.ErrNotFound) {
+		t.Fatalf("image returned for another turn: %v", err)
+	}
+}
+
 func TestLocalTurnResultsOrderedImagesAndPublishedVersion(t *testing.T) {
 	ctx := context.Background()
 	f, db := newTestFleet(t, nil)
