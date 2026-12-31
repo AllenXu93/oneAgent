@@ -25,6 +25,7 @@ type ChatBehavior struct {
 }
 
 type WorkspaceDisplay struct {
+	UnreadPanel       string // empty follows window height, otherwise "open" or "closed"
 	StartInWorkspaces bool
 	ShowEmpty         bool
 }

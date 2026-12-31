@@ -76,9 +76,9 @@ func (a *App) enterAssistant(req gatewayapi.AssistantRequest) {
 	}
 	if a.assistant == nil {
 		if a.assistantDrafts == nil {
-			a.assistantDrafts = map[string]*string{}
+			a.assistantDrafts = map[string]map[string]*string{"": {}}
 		}
-		a.assistant = &assistantState{drafts: a.assistantDrafts}
+		a.assistant = &assistantState{drafts: a.assistantDrafts[""], hostDrafts: a.assistantDrafts}
 	}
 	if req.Scope != "" {
 		a.assistant.discovered = true
@@ -313,6 +313,12 @@ func (a *App) requestAssistant(p gatewayapi.AssistantRequest, background bool) {
 	})
 }
 
+func (st *assistantState) settingsDirty() bool {
+	cfg, saved := st.edit, st.data.Settings
+	return cfg != nil && (saved == nil || cfg.APIKey != "" || cfg.Name != saved.Name ||
+		cfg.Enabled != saved.Enabled || cfg.URL != saved.URL || cfg.Model != saved.Model)
+}
+
 func (a *App) assistantView(c *ui.Context) {
 	st := a.assistant
 	t := c.Theme()
@@ -359,7 +365,17 @@ func (a *App) assistantView(c *ui.Context) {
 				}
 				paneTitle(c, title).Grow(1).Tooltip(title)
 				if data.Host != nil {
-					ui.Text(c, assistantLocation(data.Host, current)).SingleLine().MaxWidth(230).MinWidth(0).TextColor(t.TextMuted).FontSize(12).Tooltip(assistantLocation(data.Host, current))
+					full := assistantLocation(data.Host, current)
+					width := a.mainPaneWidth(c)
+					if width < 440 || width < 560 && (st.busy || current.Archived) {
+						ui.Icon(c, machineMark).Size(15, 15).TextColor(t.TextMuted).Label(full).Tooltip(full)
+					} else {
+						location := full
+						if width < 680 {
+							location = shortAssistantLocation(data.Host, current)
+						}
+						ui.Text(c, location).SingleLine().TruncateMiddle().MaxWidth(clampFloat32(width-365, 92, 230)).MinWidth(0).TextColor(t.TextMuted).FontSize(12).Tooltip(full)
+					}
 				}
 				if slices.ContainsFunc(data.Threads, func(t gatewayapi.AssistantThread) bool { return t.ID != id && !t.Archived }) {
 					ui.Button(c, "切换").Height(26).Padding(3, 7).FontSize(12).PopoverMenuButton(func(m *ui.Menu) {
@@ -501,7 +517,9 @@ func (a *App) assistantView(c *ui.Context) {
 						change := *cfg
 						a.askAssistant(gatewayapi.AssistantRequest{Op: "save", Config: &change})
 					}
-					if st.saved {
+					if st.settingsDirty() {
+						ui.Text(c, "尚未保存").TextColor(t.TextMuted)
+					} else if st.saved {
 						ui.Text(c, "已保存").TextColor(t.Success)
 					}
 				})
@@ -655,7 +673,10 @@ func (a *App) assistantChat(c *ui.Context, st *assistantState, name string, thre
 		} else {
 			st.list.Key = func(i int) any { return data.Messages[i].ID }
 			st.list.FollowAnimation = &ui.Smooth
-			top := conversationTopPadding(data.Overview != nil && !thread.Archived)
+			fixed, top := a.conversationTopPadding(c, data.Overview != nil && !thread.Archived)
+			if fixed > 0 {
+				ui.Box(c).Height(fixed).Shrink(0)
+			}
 			c.Key("assistant-messages-" + id)
 			ui.List(c, &st.list, len(data.Messages), func(i int) {
 				a.assistantTurn(c, st, name, data.Messages[i])

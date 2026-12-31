@@ -58,8 +58,6 @@ func (a *App) View(c *ui.Context) {
 			if a.newChat == nil && a.assistant == nil && a.recap == nil && a.canReturnToRecap() {
 				c.OnShortcut(ui.Cmd, ui.KeyBracketLeft, a.openRecap)
 			}
-		}
-		if shortcuts && a.newChat == nil {
 			c.OnShortcut(ui.Cmd, ui.KeyK, a.startSessionSwitch)
 			c.OnShortcut(ui.Cmd|ui.Shift, ui.KeyF, func() {
 				a.startSessionSwitch()

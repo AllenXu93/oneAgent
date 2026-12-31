@@ -51,6 +51,20 @@ func (a *App) header(c *ui.Context) {
 	width := a.mainPaneWidth(c)
 	compact := width < 780
 	stack := width < 410
+	// The last committed viewport includes the composer, expanded details
+	// and terminal. Dock temporarily without changing the saved preference.
+	height := a.chat.Bounds(c).H
+	_, windowHeight := c.Size()
+	queued := false
+	if windowHeight < 640 {
+		for _, pending := range a.pending {
+			if pending.Key == s.Key {
+				queued = true
+				break
+			}
+		}
+	}
+	a.toolbox.docked = a.display.Appearance.ToolboxCollapsed || queued || height > 0 && height+a.toolbox.reserved < 260
 
 	// The header is the window's drag strip too, so it can sit at the very
 	// top of the pane with no title band above it.
@@ -68,7 +82,7 @@ func (a *App) header(c *ui.Context) {
 				Disabled(a.reviews.busy || a.reviews.create != nil).Clicked() {
 				a.openLinkedCreate(s, s.Engine, "")
 			}
-			if a.reviews.overview.NativeID == "" && a.display.Appearance.ToolboxCollapsed {
+			if a.reviews.overview.NativeID == "" && a.toolbox.docked {
 				a.toolboxButton(c)
 			}
 			a.headerIcons(c, showIcons, width < 700)
@@ -84,7 +98,7 @@ func (a *App) header(c *ui.Context) {
 			}
 			// The title keeps its own width and the facts follow it directly,
 			// instead of a spacer pushing them to the window's far edge.
-			paneTitle(c, clipRunes(s.Title, headerTitleRunes)).Tooltip(s.Title)
+			paneTitle(c, s.Title).TruncateMiddle().Tooltip(s.Title)
 			// The facts read as a footer line under the title's own size:
 			// smaller type, sitting on the title's baseline rather than
 			// floating at its middle.
@@ -126,11 +140,6 @@ func (a *App) header(c *ui.Context) {
 	})
 	ui.Divider(c)
 }
-
-// headerTitleRunes caps the header's title: past it the title clips with an
-// ellipsis and the tooltip carries the whole of it, so a long title cannot
-// push the status and the toolbar off the line.
-const headerTitleRunes = 20
 
 // sessionPrefix names where the conversation lives in a word or two: its
 // workspace, else the directory's own name. The full path is in the detail
@@ -498,6 +507,9 @@ func (a *App) conversation(c *ui.Context) {
 	a.readVisibleCompletions()
 	a.completions.rendered = d
 	turns := a.conversationTurns(d)
+	if a.resumingChat(c, turns) {
+		return
+	}
 	if target := a.completions.target; target.Session == d.Session.Key {
 		for i, turn := range turns {
 			if turn.ID == target.TurnID {
@@ -669,14 +681,20 @@ func (a *App) conversationFreeGutter(c *ui.Context, side float32) float32 {
 	return side
 }
 
-func conversationTopPadding(floatingToolbox bool) float32 {
-	if floatingToolbox {
-		return 43
+// When the toolbox cannot fit beside the text, keep its strip outside
+// the scrolling list. List padding alone scrolls away with the first turn.
+func (a *App) conversationTopPadding(c *ui.Context, floating bool) (fixed, inset float32) {
+	if !floating {
+		return 0, 18
 	}
-	return 18
+	if a.conversationFreeGutter(c, a.conversationSidePadding()) >= 130 {
+		return 0, 43
+	}
+	return 38, 5
 }
 
 func (a *App) conversationList(c *ui.Context, feedKey string, count int, key func(int) any, isQueued func(int) bool, row func(int)) {
+	a.chatOwner = feedKey
 	a.chat.Key = key
 	a.chat.FollowAnimation = &ui.Smooth
 	if a.scrollToLast {
@@ -687,8 +705,9 @@ func (a *App) conversationList(c *ui.Context, feedKey string, count int, key fun
 		a.scrollToLast = false
 	}
 
-	floating := !a.display.Appearance.ToolboxCollapsed && a.detail != nil && feedKey == a.detail.Session.Key && !a.isReadingPaper() && a.reviews.overview.NativeID == ""
-	top := conversationTopPadding(floating)
+	floating := !a.toolbox.docked && a.detail != nil && feedKey == a.detail.Session.Key && !a.isReadingPaper() && a.reviews.overview.NativeID == ""
+	fixed, top := a.conversationTopPadding(c, floating)
+	a.toolbox.reserved = fixed
 	transcript := ui.Column(c).Grow(1)
 	if a.theme == paperPalette {
 		colors := a.colors(c)
@@ -709,8 +728,11 @@ func (a *App) conversationList(c *ui.Context, feedKey string, count int, key fun
 		right = conversationControlGutter
 	}
 	transcript.Children(func() {
+		if fixed > 0 {
+			ui.Box(c).Height(fixed).Shrink(0)
+		}
 		a.beginPaperList(c, count, key, feedKey)
-		list := ui.List(c, &a.chat, count, func(i int) {
+		list := ui.List(c, a.chat, count, func(i int) {
 			a.paper.row = paperRow(key(i))
 			ui.Column(c).FillWidth().Padding(rowTopInset(i, isQueued), 0, 0, 0).Children(func() {
 				row(i)

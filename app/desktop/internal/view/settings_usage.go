@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/AllenXu93/oneAgent/app/desktop/internal/model"
@@ -12,6 +13,22 @@ import (
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/chart"
 )
+
+// Group only the integer part so the price formatter keeps its precision.
+func groupDigits(value string) string {
+	whole, _, _ := strings.Cut(value, ".")
+	start := 0
+	if strings.HasPrefix(whole, "-") {
+		start = 1
+	}
+	for i := len(whole) - 3; i > start; i -= 3 {
+		value = value[:i] + "," + value[i:]
+	}
+	return value
+}
+
+func usageCount(n int64) string      { return groupDigits(strconv.FormatInt(n, 10)) }
+func usageUSD(amount float64) string { return "$" + groupDigits(strings.TrimPrefix(usd(amount), "$")) }
 
 func (a *App) settingsUsage(c *ui.Context) {
 	t := c.Theme()
@@ -75,11 +92,11 @@ func (a *App) settingsUsage(c *ui.Context) {
 	a.usageKPIs(c, report)
 	a.usageTrend(c, s, report)
 	modelValue := func(share usageShare) float64 { return share.CostUSD }
-	modelText := func(share usageShare) string { return usd(share.CostUSD) }
+	modelText := func(share usageShare) string { return usageUSD(share.CostUSD) }
 	modelNote := "按估算花费"
 	if !report.Costly {
 		modelValue = func(share usageShare) float64 { return float64(share.Calls) }
-		modelText = func(share usageShare) string { return fmt.Sprintf("%d 次", share.Calls) }
+		modelText = func(share usageShare) string { return fmt.Sprintf("%s 次", usageCount(share.Calls)) }
 		modelNote = "按调用次数"
 		if !report.Priced {
 			modelNote = "按调用次数，模型没有价格表"
@@ -154,9 +171,9 @@ func (a *App) usageFilterBar(c *ui.Context, s *settingsState, view *usageView) {
 			func(name string) string { return name }, nil)
 		ui.Spacer(c)
 		if !s.usageFilter.empty() {
-			summary := fmt.Sprintf("筛选后 %d 次", view.shown.Total.Calls)
+			summary := fmt.Sprintf("筛选后 %s 次", usageCount(view.shown.Total.Calls))
 			if view.shown.Costly {
-				summary += " · " + usd(view.shown.Total.CostUSD)
+				summary += " · " + usageUSD(view.shown.Total.CostUSD)
 			}
 			ui.Text(c, summary).FontSize(10.5).TextColor(t.TextMuted)
 			clear := ui.Text(c, "清空").FontSize(10.5).TextColor(t.TextMuted).
@@ -192,7 +209,7 @@ func (a *App) usageFilterChip(c *ui.Context, s *settingsState, id, title string,
 	listed := make(map[string]bool, len(options))
 	for _, share := range options {
 		listed[share.Name] = true
-		pickNote := fmt.Sprintf("%d 次", share.Calls)
+		pickNote := fmt.Sprintf("%s 次", usageCount(share.Calls))
 		if note != nil {
 			if prefix := note(share); prefix != "" {
 				pickNote = prefix + " · " + pickNote
@@ -255,8 +272,8 @@ func (a *App) usageKPIs(c *ui.Context, report usageReport) {
 	t := c.Theme()
 	total := report.Total
 	days := float64(max(report.Days, 1))
-	cost := usd(total.CostUSD)
-	costNote := fmt.Sprintf("平均每天 %s", usd(total.CostUSD/days))
+	cost := usageUSD(total.CostUSD)
+	costNote := fmt.Sprintf("平均每天 %s", usageUSD(total.CostUSD/days))
 	if !report.Costly && !report.Priced {
 		cost = "未定价"
 		costNote = "没有找到价格表的模型"
@@ -265,12 +282,12 @@ func (a *App) usageKPIs(c *ui.Context, report usageReport) {
 	if readable := total.Input + total.CacheRead; readable > 0 {
 		hit = percentLabel(float64(total.CacheRead) / float64(readable))
 	}
-	cards := []struct{ label, value, note string }{
-		{"估算花费", cost, costNote},
-		{"调用", fmt.Sprintf("%d", total.Calls), fmt.Sprintf("平均每天 %.1f 次", float64(total.Calls)/days)},
-		{"输入", tokenCount(total.Input), "缓存命中 " + hit},
-		{"输出", tokenCount(total.Output), "输出 token"},
-		{"缓存", tokenCount(total.CacheRead + total.CacheWrite), "读 " + tokenCount(total.CacheRead) + " · 写 " + tokenCount(total.CacheWrite)},
+	cards := []struct{ label, value, note, exact string }{
+		{"估算花费", cost, costNote, cost},
+		{"调用", usageCount(total.Calls), fmt.Sprintf("平均每天 %s 次", groupDigits(fmt.Sprintf("%.1f", float64(total.Calls)/days))), usageCount(total.Calls)},
+		{"输入", tokenCount(total.Input), "缓存命中 " + hit, usageCount(total.Input)},
+		{"输出", tokenCount(total.Output), "输出 token", usageCount(total.Output)},
+		{"缓存", tokenCount(total.CacheRead + total.CacheWrite), "读 " + tokenCount(total.CacheRead) + " · 写 " + tokenCount(total.CacheWrite), usageCount(total.CacheRead + total.CacheWrite)},
 	}
 	width := usageWidth(c)
 	minCard := float32(132)
@@ -283,7 +300,13 @@ func (a *App) usageKPIs(c *ui.Context, report usageReport) {
 			for _, card := range cards[start:end] {
 				ui.Column(c).Basis(0).Grow(1).MinWidth(0).Gap(2).Padding(11, 12).Radius(9).Background(tint(t.Text, .03)).Children(func() {
 					ui.Text(c, card.label).FontSize(11).TextColor(t.TextMuted)
-					ui.Text(c, card.value).FontSize(16).FontWeight(700).Tooltip(card.value)
+					number := ui.Text(c, card.value).FontSize(16).FontWeight(700)
+					if card.exact != "未定价" {
+						if number.Tooltip(card.exact + " · 点击复制").Clicked() {
+							c.WriteClipboard(strings.ReplaceAll(card.exact, ",", ""))
+							c.Toast("已复制" + card.label)
+						}
+					}
 					ui.Text(c, card.note).FontSize(10.5).TextColor(t.TextMuted).Tooltip(card.note)
 				})
 			}
@@ -339,16 +362,16 @@ func (a *App) usageTrend(c *ui.Context, s *settingsState, report usageReport) {
 	}
 	unit := func(v float64) string {
 		if report.Costly {
-			return usd(v)
+			return usageUSD(v)
 		}
-		return fmt.Sprintf("%.0f 次", v)
+		return groupDigits(fmt.Sprintf("%.0f", v)) + " 次"
 	}
-	title, summary := "每日花费", usd(report.Total.CostUSD)
+	title, summary := "每日花费", usageUSD(report.Total.CostUSD)
 	if len(labels) == 24 {
 		title = "每小时花费"
 	}
 	if !report.Costly {
-		title, summary = "每日调用", fmt.Sprintf("%d 次", report.Total.Calls)
+		title, summary = "每日调用", fmt.Sprintf("%s 次", usageCount(report.Total.Calls))
 		if len(labels) == 24 {
 			title = "每小时调用"
 		}
@@ -544,7 +567,7 @@ func (a *App) usageTable(c *ui.Context, report usageReport, groups []usageGroup)
 		compact := usageWidth(c) < 890
 		if !compact {
 			for _, g := range groups {
-				if len(fmt.Sprint(g.Calls)) > 7 || len(usd(g.CostUSD)) > 10 {
+				if len(usageCount(g.Calls)) > 7 || len(usageUSD(g.CostUSD)) > 10 {
 					compact = true
 					break
 				}
@@ -570,7 +593,7 @@ func (a *App) usageTable(c *ui.Context, report usageReport, groups []usageGroup)
 			if total > 0 {
 				share = value(g) / total
 			}
-			cost := usd(g.CostUSD)
+			cost := usageUSD(g.CostUSD)
 			if g.Unpriced && g.CostUSD <= 0 {
 				cost = "未定价"
 			}
@@ -584,7 +607,7 @@ func (a *App) usageTable(c *ui.Context, report usageReport, groups []usageGroup)
 					meta := g.Project + " · " + g.Engine + " · " + g.Machine
 					ui.Text(c, meta).SingleLine().TruncateMiddle().FillWidth().Tooltip(meta).FontSize(11).TextColor(t.TextMuted)
 					ui.Row(c).Wrap().FillWidth().Gap(12).Children(func() {
-						for _, value := range []string{fmt.Sprintf("%d 次调用", g.Calls), "输入 " + tokenCount(g.Input), "输出 " + tokenCount(g.Output), "缓存 " + tokenCount(g.CacheRead+g.CacheWrite)} {
+						for _, value := range []string{fmt.Sprintf("%s 次调用", usageCount(g.Calls)), "输入 " + tokenCount(g.Input), "输出 " + tokenCount(g.Output), "缓存 " + tokenCount(g.CacheRead+g.CacheWrite)} {
 							ui.Text(c, value).SingleLine().FontSize(11)
 						}
 					})
@@ -608,7 +631,7 @@ func (a *App) usageTable(c *ui.Context, report usageReport, groups []usageGroup)
 					SingleLine().Tooltip(g.Project)
 				ui.Text(c, g.Engine).FontSize(11).TextColor(t.TextMuted).Width(76).SingleLine().Tooltip(g.Engine)
 				ui.Text(c, g.Machine).FontSize(11).TextColor(t.TextMuted).Width(92).SingleLine().TruncateMiddle().Tooltip(g.Machine)
-				ui.Text(c, fmt.Sprintf("%d", g.Calls)).FontSize(11).Width(50)
+				ui.Text(c, usageCount(g.Calls)).FontSize(11).Width(50)
 				ui.Text(c, tokenCount(g.Input)).FontSize(11).TextColor(t.TextMuted).Width(58)
 				ui.Text(c, tokenCount(g.Output)).FontSize(11).TextColor(t.TextMuted).Width(58)
 				ui.Text(c, tokenCount(g.CacheRead+g.CacheWrite)).FontSize(11).

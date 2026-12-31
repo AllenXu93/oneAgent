@@ -12,6 +12,9 @@ import (
 // Freeze the order for this invocation. A streaming update must not move
 // another session under Enter while the user is choosing.
 func (a *App) startSessionSwitch() {
+	if a.newChat != nil {
+		a.newChat.cancelWaiting()
+	}
 	a.chooseSessionFor(switchHere)
 }
 

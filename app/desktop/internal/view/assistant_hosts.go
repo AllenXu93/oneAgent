@@ -3,6 +3,7 @@ package view
 import (
 	"context"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/AllenXu93/oneAgent/gatewayapi"
@@ -21,6 +22,7 @@ func (st *assistantState) selectHost(id string) {
 	st.drafts = st.hostDrafts[id]
 	if st.drafts == nil {
 		st.drafts = map[string]*string{}
+		st.hostDrafts[id] = st.drafts
 	}
 	st.cwd = ""
 	st.allSessions = false
@@ -43,6 +45,17 @@ func assistantLocation(h *gatewayapi.AssistantHost, th gatewayapi.AssistantThrea
 		path = "助理专用目录"
 	}
 	return h.Machine + " · " + path
+}
+
+func shortAssistantLocation(h *gatewayapi.AssistantHost, th gatewayapi.AssistantThread) string {
+	name, _, _ := strings.Cut(h.Machine, ".")
+	if h.Local {
+		name = "本机"
+	}
+	if th.CWD == "" {
+		return name
+	}
+	return name + " · " + filepath.Base(th.CWD)
 }
 
 func (a *App) assistantHosts(c *ui.Context, st *assistantState, creating bool) {

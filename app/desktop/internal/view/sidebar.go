@@ -45,10 +45,8 @@ func (a *App) sidebar(c *ui.Context) {
 				a.sidebarNewConversation(c)
 				if a.searching || strings.TrimSpace(a.query) != "" {
 					a.sidebarSearch(c)
-				} else if a.newChat == nil {
-					a.sidebarRow(c, searchMark, "搜索", a.startSessionSwitch).Role(ui.RoleButton).Label("搜索").Tooltip("搜索会话和消息")
 				} else {
-					a.sidebarRow(c, searchMark, "搜索", func() { a.searching = true })
+					a.sidebarRow(c, searchMark, "搜索", a.startSessionSwitch).Tooltip("搜索会话和消息")
 				}
 				a.sidebarModeRow(c, recapMark, "时间轴", a.recap != nil, a.openRecap, nil)
 				a.sidebarModeRow(c, assistantMark, "助理", a.assistant != nil, func() { a.openAssistant("list") }, nil)
@@ -63,9 +61,7 @@ func (a *App) sidebar(c *ui.Context) {
 					a.sidebarModeRow(c, workspaceMark, "工作空间", a.assistant == nil && a.recap == nil && a.board == nil && a.mode == int(tree.ByWorkspace), func() {
 						a.switchSidebarMode(int(tree.ByWorkspace))
 					}, func() { a.pickWorkspaceDir() })
-					if a.newChat == nil {
-						a.sidebarModeRow(c, boardMark, "看板", a.board != nil, a.showAgentBoard, nil)
-					}
+					a.sidebarModeRow(c, boardMark, "看板", a.board != nil, a.showAgentBoard, nil)
 				})
 
 				ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Padding(5, 2, 1, 2).Children(func() {
@@ -232,7 +228,7 @@ func (a *App) sidebarRow(c *ui.Context, icon *ui.SVG, label string, run func()) 
 	row.Children(func() {
 		ui.Icon(c, icon).Size(15, 15).TextColor(t.TextMuted)
 		ui.Text(c, label).FontSize(13).TextColor(t.Text)
-		if icon == searchMark && a.newChat == nil {
+		if icon == searchMark {
 			shortcut := "⌘K"
 			if ui.Cmd != ui.Super {
 				shortcut = "Ctrl K"
@@ -837,7 +833,7 @@ func (a *App) directoryRow(c *ui.Context, item ui.TreeItemParts, n *tree.Node, o
 			ui.Icon(c, pinMark).Size(10, 10).TextColor(t.TextMuted)
 		}
 		ui.Text(c, strconv.Itoa(n.Count)).FontSize(10).TextColor(t.TextMuted)
-		if n.Workspace && a.mode == int(tree.ByWorkspace) && a.newChat == nil {
+		if n.Workspace && a.mode == int(tree.ByWorkspace) {
 			btn := ui.ButtonBase(c).Size(22, 22).Radius(5).Center().Label("工作空间看板 · " + n.Name).Tooltip("按状态查看此工作空间的会话")
 			if btn.Hovered() {
 				btn.Background(t.SurfaceHover)
@@ -892,7 +888,7 @@ func (a *App) directoryRow(c *ui.Context, item ui.TreeItemParts, n *tree.Node, o
 // directoryMenu fills the actions a directory row offers, from both its
 // right-click menu and its "…" button.
 func (a *App) directoryMenu(m *ui.Menu, n *tree.Node, ws string, keys []string) {
-	if n.Workspace && a.mode == int(tree.ByWorkspace) && a.newChat == nil {
+	if n.Workspace && a.mode == int(tree.ByWorkspace) {
 		if m.Item("打开看板").Chosen() {
 			a.showWorkspaceBoard(n)
 		}

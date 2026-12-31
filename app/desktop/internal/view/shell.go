@@ -239,6 +239,9 @@ func (a *App) selectShell(sh *shellSession) {
 	a.quota = nil
 	a.completions.target = source.TurnCompletion{}
 	a.completions.rendered = nil
+	if a.selected != sh.Key {
+		a.parkChat()
+	}
 	a.selected = sh.Key
 	a.setSelected(sh.Key)
 	a.detail = sh.detail()

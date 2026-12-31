@@ -209,13 +209,20 @@ func TestUsageLargeNumbersAndZero(t *testing.T) {
 		w.SetSize(width, 530)
 		w.Frame()
 		w.Frame()
-		for _, s := range []string{usd(r.Total.CostUSD), fmt.Sprint(r.Total.Calls), fmt.Sprintf("%d 次调用", r.Total.Calls)} {
+		for _, s := range []string{"$123,456,789.12", "1,234,567,890,123", "1,234,567,890,123 次调用"} {
 			box, ok := w.Find(s)
 			if !ok || box.X+box.W > float32(width) || box.W < 78 || box.H > 25 {
 				t.Fatalf("width %d, %s: %+v", width, s, box)
 			}
 		}
 		saveRenderIfRequested(t, w, fmt.Sprintf("usage-%d.png", width))
+	}
+	if err := w.Click("1,234,567,890,123"); err != nil {
+		t.Fatal(err)
+	}
+	w.Frame()
+	if w.Clipboard() != "1234567890123" {
+		t.Fatalf("copied count = %q", w.Clipboard())
 	}
 	r.Costly, r.Total.CostUSD = false, 0
 	w.Frame()
