@@ -967,3 +967,28 @@ func TestReconcileConversationBoundedIgnoresNativeEventsAfterNextChainAt(t *test
 		}
 	}
 }
+
+func TestClaudeNativeAndManagedSteers(t *testing.T) {
+	at := time.Now().UTC()
+	native := []observedEvent{
+		{source: "n/1/0", event: engine.Event{Type: engine.TypeUser, Text: "start", Time: at}},
+		{source: "n/2/0", event: engine.Event{Type: engine.TypeUser, Kind: engine.UserSteer, Text: "start", Time: at.Add(time.Second)}},
+		{source: "n/3/0", event: engine.Event{Type: engine.TypeUser, Kind: engine.UserSteer, Text: "status", Time: at.Add(2 * time.Second)}},
+		{source: "n/4/0", event: engine.Event{Type: engine.TypeUser, Kind: engine.UserSteer, Text: "status", Time: at.Add(3 * time.Second)}},
+		{source: "n/5/0", event: engine.Event{Type: engine.TypeAssistant, Text: "answer", Time: at.Add(4 * time.Second)}},
+	}
+	worker := []observedEvent{
+		{source: "w/run/1", event: engine.Event{Type: engine.TypeUser, Text: "start", Time: at, TurnID: "turn"}},
+		{source: "w/run/2", event: engine.Event{Type: engine.TypeUser, Text: "status", Time: at.Add(2 * time.Second), TurnID: "turn"}},
+		{source: "w/run/3", event: engine.Event{Type: engine.TypeAssistant, Text: "answer", Time: at.Add(4 * time.Second), TurnID: "turn"}},
+	}
+	got := reconcileConversation(native, worker, session.Session{Engine: "claude", TurnID: "turn", Status: session.StatusCompleted, Updated: at.Add(5 * time.Second)}, nil)
+	if len(got) != len(native) {
+		t.Fatalf("lost or duplicated steers: %+v", got)
+	}
+	for i, item := range got {
+		if item.Event.Text != native[i].event.Text || item.Event.TurnID != "turn" {
+			t.Fatalf("out of turn: %+v", got)
+		}
+	}
+}

@@ -190,6 +190,7 @@ type SessionMeta struct {
 	AgentPath      string `json:"agent_path,omitempty"`
 	// AgyToolOutputVersion records how the already parsed agy tool rows were read.
 	AgyToolOutputVersion int `json:"agy_tool_output_version,omitempty"`
+	ClaudeSteerVersion   int `json:"claude_steer_version,omitempty"`
 	// CodexRolloutVersion records the parser version for the collected events.
 	// Keep the original checkpoint field so older user-text upgrades are recognized.
 	CodexRolloutVersion int `json:"codex_user_text_version,omitempty"`

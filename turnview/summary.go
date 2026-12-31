@@ -7,6 +7,16 @@ import (
 	"github.com/AllenXu93/oneAgent/engine"
 )
 
+// Steer keeps additional user messages in a folded turn. The last reply
+// may precede a newly delivered prompt while the turn is still running.
+type Steer struct {
+	Text       string               `json:"text"`
+	Parts      []engine.MessagePart `json:"parts,omitempty"`
+	MessageID  string               `json:"message_id,omitempty"`
+	Time       time.Time            `json:"ts"`
+	AfterReply bool                 `json:"after_reply,omitempty"`
+}
+
 // TurnView is a folded turn: what a list of turns shows without the blocks.
 // A conversation shell renders every turn but the open one from these, so a
 // tool result joining its call cannot change the number of rows on screen.
@@ -18,6 +28,7 @@ type TurnView struct {
 	Status          string               `json:"status"`
 	User            string               `json:"user,omitempty"`
 	UserParts       []engine.MessagePart `json:"user_parts,omitempty"`
+	Steers          []Steer              `json:"steers,omitempty"`
 	HasIntermediate bool                 `json:"has_intermediate,omitempty"`
 	ReplyTruncated  bool                 `json:"reply_truncated,omitempty"`
 	Reply           string               `json:"reply,omitempty"`
@@ -59,12 +70,21 @@ func SummaryTurn(v TurnView) *Turn {
 	if v.User != "" || len(v.UserParts) > 0 {
 		t.Blocks = append(t.Blocks, &Block{Kind: BlockUser, Text: v.User, Parts: v.UserParts, Fork: v.UserFork, MessageID: v.UserMessageID, Time: v.Started})
 	}
+	appendSteers := func(after bool) {
+		for _, s := range v.Steers {
+			if s.AfterReply == after {
+				t.Blocks = append(t.Blocks, &Block{Kind: BlockUser, Text: s.Text, Parts: s.Parts, MessageID: s.MessageID, Time: s.Time})
+			}
+		}
+	}
+	appendSteers(false)
 	if len(v.Images) > 0 {
 		t.Blocks = append(t.Blocks, &Block{Kind: BlockAssistant, Parts: v.Images, Time: v.Finished})
 	}
 	if v.Reply != "" || len(v.ReplyParts) > 0 {
 		t.Blocks = append(t.Blocks, &Block{Kind: BlockAssistant, Text: v.Reply, Parts: v.ReplyParts, NativeID: v.ReplyNativeID, Fork: v.ReplyFork, MessageID: v.ReplyMessageID, Time: v.Finished})
 	}
+	appendSteers(true)
 	for _, notice := range v.Notices {
 		t.Blocks = append(t.Blocks, &Block{Kind: BlockNotice, Text: notice, Time: v.Finished})
 	}
@@ -127,6 +147,7 @@ func view(t *Turn, fullReply bool) TurnView {
 		Cost:     t.Cost,
 	}
 	var reply *Block
+	beforeReply := 0
 	for _, b := range t.Blocks {
 		switch b.Kind {
 		case BlockUser:
@@ -134,8 +155,11 @@ func view(t *Turn, fullReply bool) TurnView {
 				v.User, v.UserParts = blockText(b), b.Parts
 				v.UserMessageID = b.MessageID
 				v.UserFork = b.Fork
+			} else {
+				v.Steers = append(v.Steers, Steer{Text: blockText(b), Parts: b.Parts, MessageID: b.MessageID, Time: b.Time})
 			}
 		case BlockAssistant:
+			beforeReply = len(v.Steers)
 			if reply != nil && ImageOnly(reply) {
 				v.Images = append(v.Images, reply.Parts...)
 			} else if reply != nil {
@@ -170,6 +194,11 @@ func view(t *Turn, fullReply bool) TurnView {
 			if notice := noticeText(b); notice != "" {
 				v.Notices = append(v.Notices, notice)
 			}
+		}
+	}
+	if reply != nil {
+		for i := beforeReply; i < len(v.Steers); i++ {
+			v.Steers[i].AfterReply = true
 		}
 	}
 	return v

@@ -77,3 +77,33 @@ func TestClaudeDiscoversSubagentTranscripts(t *testing.T) {
 		}
 	}
 }
+
+func TestClaudeQueuedCommand(t *testing.T) {
+	const prompt = `"type":"queued_command","commandMode":"prompt","prompt":"如何了"`
+	for _, tc := range []struct{ line, want string }{
+		{`{"type":"attachment","uuid":"row","attachment":{` + prompt + `,"origin":{"kind":"human"},"humanTurn":true},"rendered":[{"content":"<system-reminder>hidden</system-reminder>"}]}`, "如何了"},
+		{`{"type":"attachment","uuid":"row","attachment":{` + prompt + `}}`, "如何了"},
+		{`{"type":"attachment","uuid":"row","attachment":{"type":"queued_command","commandMode":"prompt","prompt":[{"type":"text","text":"继续"}]}}`, "继续"},
+		{`{"type":"queue-operation","operation":"enqueue","content":"如何了"}`, ""},
+		{`{"type":"queue-operation","operation":"remove","reason":"absorbed_mid_turn","content":"如何了"}`, ""},
+		{`{"type":"attachment","isSidechain":true,"attachment":{` + prompt + `}}`, ""},
+		{`{"type":"attachment","isMeta":true,"attachment":{` + prompt + `}}`, ""},
+		{`{"type":"attachment","attachment":{` + prompt + `,"origin":{"kind":"task-notification"}}}`, ""},
+		{`{"type":"attachment","attachment":{` + prompt + `,"humanTurn":false}}`, ""},
+		{`{"type":"attachment","attachment":{"type":"queued_command","commandMode":"task-notification","prompt":"done"}}`, ""},
+	} {
+		meta := SessionMeta{State: StateDone}
+		events, _ := (claudeSessions{}).ParseLine([]byte(tc.line), &meta)
+		if ClaudeSteerNeedsReplay([]byte(tc.line), false) != (tc.want != "") {
+			t.Fatalf("unexpected replay decision for %s", tc.line)
+		}
+		if tc.want == "" {
+			if len(events) != 0 || meta.State != StateDone {
+				t.Fatalf("unexpected event for %s: %+v", tc.line, events)
+			}
+		} else if len(events) != 1 || events[0].Type != TypeUser || events[0].Kind != UserSteer ||
+			events[0].Text != tc.want || events[0].NativeMessageID != "row" || meta.State != StateOpen {
+			t.Fatalf("invalid steer for %s: %+v", tc.line, events)
+		}
+	}
+}

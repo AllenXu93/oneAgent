@@ -122,3 +122,22 @@ func TestSummariesMergeOverlappingWindowsInTranscriptOrder(t *testing.T) {
 		}
 	}
 }
+
+func TestClippedTailKeepsSteersWithoutDuplicates(t *testing.T) {
+	row := turnview.TurnView{Key: "id:t", ID: "t", User: "start", UserMessageID: "prompt", Reply: "done", ReplyMessageID: "reply",
+		Steers: []turnview.Steer{{Text: "one", MessageID: "1"}, {Text: "two", MessageID: "2"}}}
+	for _, cut := range []int{0, 1, 2, 3} {
+		turn := turnview.SummaryTurn(row)
+		turn.Blocks = turn.Blocks[cut:]
+		turn.Summary = false
+		d := &model.Detail{Turns: []*model.Turn{turn}}
+		Summaries(d, []turnview.TurnView{row}, nil)
+		var ids []string
+		for _, b := range d.Turns[0].Blocks {
+			ids = append(ids, b.MessageID)
+		}
+		if !slices.Equal(ids, []string{"prompt", "1", "2", "reply"}) {
+			t.Fatalf("cut %d: %v", cut, ids)
+		}
+	}
+}
