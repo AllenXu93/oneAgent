@@ -19,16 +19,23 @@ oneAgent 运行在你自己的 macOS 或 Linux 机器上，无侵入连接本机
 5. **跨 Agent 的记忆能力。** 沉淀项目事实、开发偏好、已验证的修复经验以及带有效期的临时约束，按工作区与全局分层维护，并在不同引擎之间共享和按需加载，让各个 Agent 都能记住你的项目约定。
 6. **轻量 SuperAgent 助理。** 内置常驻轻量助理，帮你跨机器、跨会话盯盘和跟进——随时问进度、盘点当日工作、监听未完成任务并记录待办，不用自己在不同窗口和机器之间反复切换排查。
 
+![多个 Agent，一条任务线。Codex 实现，Claude Code 审查，在手机上确认测试，在工作区查看每轮改动。](docs/images/oneagent-overview-zh.webp)
+
 ## 桌面、手机与 Web
 
-同一条「修复重试逻辑」会话在桌面与手机上的视角。桌面端可以集中管理多机多引擎会话、文件与终端，手机端随时查看结果、处理审批并继续追问。
+### 手机 App
 
-<p align="center">
-  <img src="docs/images/oneagent-desktop.png" width="74%" alt="桌面端展示多个 Agent 的会话，以及 Codex 的代码和测试结果">
-  <img src="docs/images/oneagent-mobile.png" width="24%" alt="手机端打开同一条 Codex 会话，显示代码、测试结果和输入框">
-</p>
+在手机上找到「修复重试逻辑」这条会话，打开后就能查看代码、核对测试结果，接着追问。
 
-*使用演示数据渲染。手机图来自移动客户端的 Web 预览。*
+| 多机会话列表 | 会话详情 |
+| :---: | :---: |
+| [![手机端汇总 MacBook 和开发机上的会话，标出运行中和待回答的任务](docs/images/oneagent-mobile-sessions.png)](docs/images/oneagent-mobile-sessions.png) | [![手机端显示 Codex 修改的重试逻辑、三个测试结果和输入框](docs/images/oneagent-mobile.png)](docs/images/oneagent-mobile.png) |
+
+### 桌面端
+
+[![桌面端打开同一条会话，左侧是多个 Agent 的会话列表，右侧是代码和测试结果](docs/images/oneagent-desktop.png)](docs/images/oneagent-desktop.png)
+
+*点击图片可查看原图。截图使用演示数据，手机图来自移动客户端的 Web 预览。*
 
 - **桌面端**（[app/desktop](app/desktop/README.md)）：基于 `mygo` 的纯 Go 原生应用，不依赖 Electron 或 WebView，启动快、占用低。集成多机会话管理、工作区与记忆管理、内置终端、文件预览、用量与额度看板以及内置助理。
 - **手机端**（[mobile](mobile/README.md)）：基于 Expo (React Native) 的 iOS / Android 客户端，经由自托管网关实时同步进展，支持跨机新建任务、续聊追问与完成推送。
