@@ -20,8 +20,8 @@ import (
 const CodexMetadataVersion = 3
 
 // CodexRolloutVersion tracks parser changes that require replaying affected
-// rollouts. Version 7 recognizes scheduled prompts and replies.
-const CodexRolloutVersion = 7
+// rollouts. Version 8 also recognizes notifications appended to reports.
+const CodexRolloutVersion = 8
 
 const codexScheduledAutomation = "automation_heartbeat_scheduled"
 
@@ -277,7 +277,7 @@ func CodexRolloutNeedsReplay(line []byte, version int) bool {
 			return true
 		}
 	}
-	if version < 7 && bytes.Contains(line, []byte(codexScheduledAutomation)) {
+	if version < 8 && bytes.Contains(line, []byte(codexScheduledAutomation)) {
 		var meta SessionMeta
 		(codexSessions{}).ParseLine(line, &meta)
 		if meta.CodexAutomationTurn && meta.CodexOpenTurnID != "" {

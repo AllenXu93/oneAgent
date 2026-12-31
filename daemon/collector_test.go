@@ -633,6 +633,11 @@ func TestClaudeSteerRepairsCollectedHistory(t *testing.T) {
 }
 
 func TestCodexScheduledHeartbeatReplay(t *testing.T) {
+	t.Run("standalone", func(t *testing.T) { testScheduledReplay(t, 6, "", "all clear") })
+	t.Run("trailing", func(t *testing.T) { testScheduledReplay(t, 7, `[report](report.md)\n\n`, "[report](report.md)") })
+}
+
+func testScheduledReplay(t *testing.T, version int, prefix, want string) {
 	a := newMachine(t, nil, "a")
 	ctx := t.Context()
 	const id = "019a0000-0000-7000-8000-000000000088"
@@ -647,9 +652,9 @@ func TestCodexScheduledHeartbeatReplay(t *testing.T) {
 {"type":"response_item","timestamp":"2026-12-31T10:00:02Z","payload":{"type":"function_call_output","namespace":"agent","name":"automation_run","output":"<heartbeat><automation_id>test</automation_id><current_time_iso>2026-12-31T10:00:02Z</current_time_iso><instructions>check reviews</instructions></heartbeat>"}}
 {"type":"response_item","timestamp":"2026-12-31T10:00:03Z","payload":{"type":"custom_tool_call","name":"exec_command","call_id":"one","input":"{}"}}
 {"type":"response_item","timestamp":"2026-12-31T10:00:04Z","payload":{"type":"custom_tool_call_output","call_id":"one","output":"ok"}}
-{"type":"response_item","timestamp":"2026-12-31T10:01:55Z","payload":{"type":"message","role":"assistant","phase":"final_answer","content":"<heartbeat><automation_id>test</automation_id><decision>DONT_NOTIFY</decision><message>all clear</message></heartbeat>"}}
+{"type":"response_item","timestamp":"2026-12-31T10:01:55Z","payload":{"type":"message","role":"assistant","phase":"final_answer","content":"%s<heartbeat><automation_id>test</automation_id><decision>DONT_NOTIFY</decision><message>all clear</message></heartbeat>"}}
 {"type":"event_msg","payload":{"type":"task_complete","turn_id":"run"}}
-`, id)
+`, id, prefix)
 	if err := os.WriteFile(path, []byte(body), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -659,7 +664,7 @@ func TestCodexScheduledHeartbeatReplay(t *testing.T) {
 	}
 	key := local.Key{Engine: "codex", NativeID: id}
 	if err = a.d.db.Commit(ctx, key, local.Step{Path: path, Offset: info.Size(), Size: info.Size(), ModTime: info.ModTime(), Updated: info.ModTime(), Complete: true,
-		Meta:   engine.SessionMeta{CWD: "/worktree", CodexRolloutVersion: 6},
+		Meta:   engine.SessionMeta{CWD: "/worktree", CodexRolloutVersion: version},
 		Events: []store.Event{{Event: engine.Event{Type: engine.TypeAssistant, Text: "<heartbeat>old</heartbeat>"}}}}); err != nil {
 		t.Fatal(err)
 	}
@@ -670,7 +675,7 @@ func TestCodexScheduledHeartbeatReplay(t *testing.T) {
 			t.Fatalf("summary: %+v, err = %v", page.Turns, err)
 		}
 		run := page.Turns[0]
-		if run.Scheduled == nil || run.Scheduled.Prompt != "check reviews" || !run.Scheduled.Quiet || run.Scheduled.Name != "test" || run.User != "" || run.Reply != "all clear" || run.Tools != 1 || run.ID != "run" {
+		if run.Scheduled == nil || run.Scheduled.Prompt != "check reviews" || !run.Scheduled.Quiet || run.Scheduled.Name != "test" || run.User != "" || run.Reply != want || run.Tools != 1 || run.ID != "run" {
 			t.Fatalf("run: %+v, task: %+v", run, run.Scheduled)
 		}
 	}

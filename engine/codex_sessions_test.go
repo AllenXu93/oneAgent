@@ -368,6 +368,30 @@ func TestCodexScheduledHeartbeat(t *testing.T) {
 			t.Fatalf("notify = %+v", e)
 		}
 	}
+	const example = "示例\n```xml\n<heartbeat>\n```"
+	literal := strings.Replace(answer, "**CI** a < b & c", strings.ReplaceAll(example, "\n", `\n`), 1)
+	if e := parse(literal); e.Kind != AssistantNoUpdate || e.Text != example {
+		t.Fatalf("literal tag inside notification: %+v", e)
+	}
+	const report = "**检查结果** a < b & c\n\n[完整报告](report.md)"
+	mixed := strings.Replace(answer, "<heartbeat>", strings.ReplaceAll(report, "\n", `\n`)+`\n\n<heartbeat>`, 1)
+	if e := parse(strings.Replace(mixed, "DONT_NOTIFY", "NOTIFY", 1)); e.Kind != AssistantUpdate || e.Text != report || e.Summary != "社区巡检" {
+		t.Fatalf("report with notification: %+v", e)
+	}
+	if e := parse(mixed); e.Kind != AssistantNoUpdate || e.Text != report {
+		t.Fatalf("quiet report: %+v", e)
+	}
+	for _, line := range []string{
+		strings.Replace(mixed, "check", "other", 1),
+		strings.Replace(mixed, "</heartbeat>", "", 1),
+		strings.Replace(mixed, "final_answer", "commentary", 1),
+		strings.Replace(mixed, `\n\n<heartbeat>`, " inline <heartbeat>", 1),
+		strings.Replace(mixed, "</heartbeat>", "</heartbeat> more", 1),
+	} {
+		if e := parse(line); e.Kind != "" || !strings.Contains(e.Text, "<heartbeat>") {
+			t.Fatalf("lost literal in report: %+v", e)
+		}
+	}
 	files.ParseLine([]byte(`{"type":"event_msg","payload":{"type":"turn_aborted","turn_id":"turn"}}`), &meta)
 	files.ParseLine([]byte(strings.Replace(start, "automation_heartbeat_scheduled", "app_update_resume", 1)), &meta)
 	if e := parse(answer); e.Kind != AssistantNoUpdate {
@@ -385,6 +409,9 @@ func TestCodexScheduledHeartbeat(t *testing.T) {
 		}
 	}
 	files.ParseLine([]byte(`{"type":"event_msg","payload":{"type":"task_complete","turn_id":"turn"}}`), &meta)
+	if e := parse(mixed); e.Kind != "" || !strings.Contains(e.Text, "<heartbeat>") {
+		t.Fatalf("ordinary report = %+v", e)
+	}
 	if e := parse(answer); e.Kind != "" || !strings.HasPrefix(e.Text, "<heartbeat>") {
 		t.Fatalf("ordinary message = %+v", e)
 	}

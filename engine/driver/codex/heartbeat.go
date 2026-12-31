@@ -47,6 +47,15 @@ func ScheduledPrompt(text string) (id, prompt string, ok bool) {
 
 func ScheduledReply(text string) (id, message string, quiet, ok bool) {
 	id, decision, message, ok := heartbeat(text, "decision", "message")
+	// Codex can append a notification on its own line after a full report.
+	// Prefer that report over its summary, without splitting literal Markdown
+	// inside an otherwise complete standalone notification.
+	if !ok {
+		if i := strings.LastIndex(text, "\n<heartbeat>"); i >= 0 {
+			id, decision, _, ok = heartbeat(text[i+1:], "decision", "message")
+			message = strings.TrimRight(text[:i], " \t\r\n")
+		}
+	}
 	return id, message, decision == "DONT_NOTIFY", ok && (decision == "DONT_NOTIFY" || decision == "NOTIFY")
 }
 
