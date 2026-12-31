@@ -89,3 +89,41 @@ func TestAgentFamilyUsesExplicitSameMachineAncestry(t *testing.T) {
 		t.Fatalf("main links = %v %v", main.Key, children)
 	}
 }
+
+func TestHideSubagentsBeforeSidebarFiltering(t *testing.T) {
+	rows := append(sidebarAgentRows(),
+		model.Session{Key: "nested", ParentThreadID: "child", Engine: "codex", Machine: "mac", Followed: true},
+		model.Session{Key: "orphan", ParentThreadID: "missing", Engine: "claude", Remote: true},
+		model.Session{Key: "archived", ParentThreadID: "parent", Archived: true},
+		model.Session{Key: "btw", ParentThreadID: "parent", BTW: true, Engine: "codex", Machine: "mac"},
+	)
+	a := &App{sessions: rows}
+	a.display.Workspace.HideSubagents = true
+	if total, archived := a.sidebarTotals(); total != 2 || archived != 0 {
+		t.Fatalf("sidebar counts = %d, archived = %d", total, archived)
+	}
+	for _, mode := range []int{modeHome, int(tree.ByWorkspace)} {
+		a.mode = mode
+		visible, roots := a.sidebarTree()
+		if len(visible) != 2 || a.treeCache.counts != (sidebarCounts{}) {
+			t.Fatalf("mode %d: rows = %d, counts = %v", mode, len(visible), a.treeCache.counts)
+		}
+		for _, s := range visible {
+			if s.Key != "codex:parent" && s.Key != "btw" {
+				t.Fatalf("unexpected session %s", s.Key)
+			}
+		}
+		if mode != modeHome && treeSessionPath(roots, "codex:child") != nil {
+			t.Fatal("workspace tree restored hidden child")
+		}
+	}
+	a.query = "controller_impl"
+	if visible := a.filteredSessions(); len(visible) != 0 {
+		t.Fatal("matching hidden child brought back its ancestors")
+	}
+	a.query = ""
+	a.statusChoices = []string{sidebarArchived}
+	if visible := a.filteredSessions(); len(visible) != 0 {
+		t.Fatal("hidden child visible in archive")
+	}
+}

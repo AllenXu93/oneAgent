@@ -455,16 +455,6 @@ func (a *App) setSessionWorkspaceOverride(key, workspaceID string) {
 	}()
 }
 
-func (a *App) archivedCount() int {
-	n := 0
-	for _, s := range a.sessions {
-		if s.Archived {
-			n++
-		}
-	}
-	return n
-}
-
 // nodeRemote reports whether every session under a directory lives on another
 // machine. Registering such a directory as a workspace would name a path this
 // machine cannot open.

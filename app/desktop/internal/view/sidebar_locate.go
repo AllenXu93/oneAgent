@@ -20,7 +20,11 @@ func (a *App) locateSessionWorkspace(s model.Session) {
 	path := treeSessionPath(roots, s.Key)
 	if len(path) == 0 {
 		a.locateKey, a.locateReveal = "", ""
-		a.sidebarHint = "该会话被当前搜索或筛选隐藏，清除筛选后可定位"
+		if a.hiddenInSidebar(&s) {
+			a.sidebarHint = "请在「设置 → 工作空间」开启「显示子 Agent」后再定位"
+		} else {
+			a.sidebarHint = "该会话被当前搜索或筛选隐藏，清除筛选后可定位"
+		}
 		a.invalidate()
 		return
 	}

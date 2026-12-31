@@ -28,6 +28,7 @@ type WorkspaceDisplay struct {
 	UnreadPanel       string // empty follows window height, otherwise "open" or "closed"
 	StartInWorkspaces bool
 	ShowEmpty         bool
+	HideSubagents     bool
 }
 
 func (s *Sessions) DisplayPreferences() DisplayPreferences {
