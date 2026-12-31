@@ -947,7 +947,15 @@ func (q resultQueries) readAsset(ctx context.Context, c session.Conversation, re
 	if err != nil {
 		return turnresult.Reply{}, err
 	}
-	if (req.TurnID != "" && turn != req.TurnID) || (req.TurnID == "" && strings.HasPrefix(req.AssetID, "file_")) {
+	if req.TurnID != "" && turn == "" && strings.HasPrefix(req.AssetID, "img_") {
+		linked, err := q.db.HasResultTurnImage(ctx, c.ID, req.TurnID, req.AssetID)
+		if err != nil {
+			return turnresult.Reply{}, err
+		}
+		if !linked {
+			return turnresult.Reply{}, turnresult.ErrNotFound
+		}
+	} else if (req.TurnID != "" && turn != req.TurnID) || (req.TurnID == "" && strings.HasPrefix(req.AssetID, "file_")) {
 		return turnresult.Reply{}, turnresult.ErrNotFound
 	}
 	if asset.Status != "ready" {

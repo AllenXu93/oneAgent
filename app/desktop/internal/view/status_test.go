@@ -150,6 +150,63 @@ func TestSessionHeaderShowsDirectoryAndBranch(t *testing.T) {
 	}
 }
 
+func TestCodexLiveStepsBetweenReplies(t *testing.T) {
+	app := New(newFakeSource(t))
+	s := model.Session{Engine: "codex", Status: "in_progress", Key: "codex:live"}
+	events := []engine.Event{
+		{Type: engine.TypeUser, Text: "开始"},
+		{Type: engine.TypeAssistant, Text: "第一轮"},
+		{Type: engine.TypeToolUse, Tool: "exec", CallID: "a", Summary: "第一条"},
+		{Type: engine.TypeToolResult, CallID: "a"},
+		{Type: engine.TypeToolUse, Tool: "wait", CallID: "b"},
+		{Type: engine.TypeToolResult, CallID: "b"},
+		{Type: engine.TypeToolUse, Tool: "exec_command", CallID: "c", Summary: "第二条"},
+		{Type: engine.TypeToolResult, CallID: "c"},
+		{Type: engine.TypeAssistant, Text: "第二轮"},
+		{Type: engine.TypeToolUse, Tool: "commandExecution", CallID: "d", Summary: "第三条"},
+	}
+	reload := func() {
+		for i := range events {
+			events[i].Turn = 1
+			events[i].TurnID = "turn_live_commands"
+		}
+		next := present.Detail(s, events)
+		preserveOpen(app.detail, next)
+		app.detail = next
+	}
+	reload()
+	window := ui.NewTester(func(c *ui.Context) {
+		app.turn(c, transcriptView{detail: app.detail, md: &app.md}, app.detail.Turns[0])
+	}, 840, 740)
+	window.Frame()
+	var y float32
+	for _, text := range []string{"第一轮", "已运行 2 条命令", "第二轮", "正在执行 1 条命令"} {
+		r, ok := window.Find(text)
+		if !ok || r.Y <= y {
+			t.Fatalf("missing or out of order %q in %v", text, window.Texts())
+		}
+		y = r.Y
+	}
+	if window.HasText("正在思考") || window.HasText("正在执行…") {
+		t.Fatal(window.Texts())
+	}
+	clickAccess(t, window, "已运行 2 条命令")
+	events = append(events, engine.Event{Type: engine.TypeToolResult, CallID: "d", IsError: true})
+	reload()
+	window.Frame()
+	if !window.HasText("第一条") || window.HasText("第三条") || !window.HasText("已运行 1 条命令") ||
+		!window.HasText("· 1 次失败") || !window.HasText("正在思考") {
+		t.Fatal(window.Texts())
+	}
+	s.Status = "completed"
+	events = append(events, engine.Event{Type: engine.TypeAssistant, Text: "完成"})
+	reload()
+	window.Frame()
+	if !window.HasText("完成") || window.HasText("正在思考") || window.HasText("已运行 2 条命令") {
+		t.Fatal(window.Texts())
+	}
+}
+
 func TestCodexWriterWaitShowsInTurnStatus(t *testing.T) {
 	const waiting = "Codex 持有此会话的写入权，正在重试（最多 60 秒）。"
 	app := New(newFakeSource(t))
