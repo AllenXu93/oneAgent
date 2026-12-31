@@ -60,6 +60,17 @@ func fakeCodexQueue(method, path, thread, clientID, submissionID, text string, r
 			}
 			turns = append([]any{map[string]any{"id": "external-turn", "status": status, "items": items}}, turns...)
 		}
+		var request struct {
+			Params struct {
+				Limit int `json:"limit"`
+			} `json:"params"`
+		}
+		if _, err := os.Stat(path + ".advanced"); err == nil {
+			turns = []any{map[string]any{"id": "later", "status": "inProgress"}}
+		}
+		if json.Unmarshal(raw, &request) == nil && request.Params.Limit == 1 {
+			turns = turns[:1]
+		}
 		respond(map[string]any{"data": turns})
 	}
 }

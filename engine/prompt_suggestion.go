@@ -8,10 +8,11 @@ import (
 	"unicode/utf8"
 )
 
-// PromptSuggester is an optional capability of a held CLI. It is used once,
+// PromptSuggester is an optional capability of a live CLI. It is used once,
 // only after Done. A suggestion never enters the conversation event stream.
 type PromptSuggester interface {
 	SuggestPrompt(context.Context) string
+	Close()
 }
 
 const suggestInstruction = "Predict one short message the user would naturally type next, in their language and style. Return just the message, no quotes or explanation. Do not use tools, invent consent, repeat the request, or imitate an automated notification. If the task is finished or the next step is unclear, return NO_PREDICTION."

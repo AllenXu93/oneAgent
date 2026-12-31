@@ -554,6 +554,12 @@ func fakeGrokACP() {
 			id = req.Params.SessionID
 			respond(req.ID, `{}`)
 		case "session/prompt":
+			if fakeMode() == "suggestion" {
+				message(fakeReply)
+				respond(req.ID, `{"stopReason":"end_turn"}`)
+				fakeACPSuggestions(id)
+				continue
+			}
 			message(fakeProcess)
 			update(`{"sessionUpdate":"tool_call","toolCallId":"c1","title":"read_file"}`)
 			switch fakeMode() {

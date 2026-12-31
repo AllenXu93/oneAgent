@@ -881,7 +881,13 @@ func (a *App) steerPending(p pendingSend) bool {
 // again. The queue is the engine's, so taking it back is a real removal; a
 // message that already started reports that instead.
 func (a *App) editPending(p pendingSend) {
-	if p.TurnID == "" || p.awaitingReceipt() || p.Uneditable || a.pendingBusy == p.TurnID || a.steering == p.TurnID {
+	a.takeBackPending(p, nil)
+}
+
+// Transfer only after the worker confirms removal. If the turn already
+// started, leave the clipboard and the user's active window untouched.
+func (a *App) takeBackPending(p pendingSend, transfer func()) {
+	if p.TurnID == "" || p.awaitingReceipt() || p.Uneditable || a.pendingBusy != "" || a.steering != "" {
 		return
 	}
 	a.pendingBusy = p.TurnID
@@ -897,11 +903,15 @@ func (a *App) editPending(p pendingSend) {
 				a.pendingBusy = ""
 			}
 			if err != nil {
-				a.sendErr = "编辑排队消息失败: " + err.Error()
+				a.sendErr = "取回排队消息失败: " + err.Error()
 			} else {
 				a.removePending(p.TurnID)
 				a.restorePending(p.Key, []pendingSend{p})
 				a.receipt = "已取回排队消息，修改后可重新发送"
+				if transfer != nil && a.selected == p.Key {
+					transfer()
+					a.receipt = "已移出队列并复制，请在 Codex 原对话粘贴发送"
+				}
 			}
 			a.refreshQueued(p.Key)
 			if a.win != nil {

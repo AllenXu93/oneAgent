@@ -394,3 +394,71 @@ func TestCodexSteerImages(t *testing.T) {
 		t.Fatalf("unexpected transcript: %v", got)
 	}
 }
+
+func TestCodexQueuePromptSuggestion(t *testing.T) {
+	for _, mode := range []string{"ready", "unsupported", "stale", "hang", "disabled"} {
+		t.Run(mode, func(t *testing.T) {
+			h := newHarness(t)
+			writer, queue := filepath.Join(h.dir, "writer"), filepath.Join(h.dir, "queue")
+			touch := func(path string) {
+				t.Helper()
+				if err := os.WriteFile(path, nil, 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			t.Setenv("FAKE_CODEX_WRITER", writer)
+			t.Setenv("FAKE_CODEX_NATIVE_QUEUE", queue)
+			t.Setenv("FAKE_CODEX_DRAFT", mode)
+			s := h.runEngine("codex", testBinary(t), nil, "first")
+			defer func() { _, _ = h.manager.Stop(context.Background(), s.ID) }()
+			h.waitFor(s.ID, StatusCompleted)
+			touch(writer)
+			ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+			defer cancel()
+			sent, err := h.manager.Send(ctx, SendParams{ID: s.ID, Turn: TurnSpec{Prompt: "second", PromptSuggestions: mode != "disabled"}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			h.waitForText(s.ID, "已加入 Codex 队列，等待原会话执行。将沿用原会话的设置。")
+			result := make(chan string, 1)
+			go func() { result <- h.manager.PromptSuggestion(ctx, s.ID, sent.TurnID) }()
+			touch(queue + ".start")
+			h.waitForText(s.ID, "Codex 已在原会话开始执行。")
+			touch(queue + ".finish")
+			if mode == "hang" {
+				for !strings.Contains(h.calls(), "turn/start thread=draft-only") {
+					if ctx.Err() != nil {
+						t.Fatalf("draft never began: %s", h.calls())
+					}
+					time.Sleep(10 * time.Millisecond)
+				}
+				h.waitFor(s.ID, StatusCompleted)
+				cancel()
+			}
+			got := <-result
+			want := ""
+			if mode == "ready" {
+				want = "继续验证这次改动"
+			}
+			if got != want || (mode != "hang" && ctx.Err() != nil) {
+				t.Fatalf("got %q, want %q; calls %s", got, want, h.calls())
+			}
+			h.waitFor(s.ID, StatusCompleted)
+			calls := h.calls()
+			if strings.Count(calls, "thread/queue/add ") != 1 || strings.Contains(calls, "thread/sample ") || strings.Count(calls, "turn/start thread=thr-1 ") != 1 {
+				t.Fatalf("replayed or sampled the original: %s", calls)
+			}
+			data, err := os.ReadFile(queue + ".draft")
+			if mode == "unsupported" || mode == "disabled" {
+				if !os.IsNotExist(err) {
+					t.Fatal("unexpected inference")
+				}
+			} else if err != nil || string(data) != `{"assistant":"queued second","user":"second"}` {
+				t.Fatalf("unexpected draft input %s: %v", data, err)
+			}
+			if strings.Contains(strings.Join(h.texts(s.ID), ","), "继续验证这次改动") {
+				t.Fatal("suggestion entered history")
+			}
+		})
+	}
+}

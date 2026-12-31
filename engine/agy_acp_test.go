@@ -91,6 +91,12 @@ func fakeAgyACP() {
 			}
 			reply(m.ID, fmt.Sprintf(`{"sessionId":%q,"models":{"currentModelId":%q},"configOptions":[{"id":"thought_level","currentValue":"high"},{"id":"mode","currentValue":"accept-edits"}]}`, sid, fakeModel))
 		case "session/prompt":
+			if fakeMode() == "suggestion" {
+				chunk(fakeReply)
+				reply(m.ID, end)
+				fakeACPSuggestions(sid)
+				continue
+			}
 			if active != 0 {
 				text := m.Params.Prompt[0].Text
 				if text == "refused" {

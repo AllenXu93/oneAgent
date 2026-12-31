@@ -383,22 +383,20 @@ func (w *worker) runTurn(ctx context.Context, session Session, active ActiveTurn
 		w.waitHold(ctx, hold, holdFor)
 	}
 	var reader *suggestionReader
-	if req.PromptSuggestions && live != nil && live.Held != nil {
-		if status == StatusCompleted {
-			w.mu.Lock()
-			reader = w.suggestions[active.ID]
-			if reader != nil {
-				w.stopSuggestion = reader.cancel
-			}
-			w.mu.Unlock()
+	if req.PromptSuggestions && live != nil && live.Suggestion != nil && status == StatusCompleted {
+		w.mu.Lock()
+		reader = w.suggestions[active.ID]
+		if reader != nil {
+			w.stopSuggestion = reader.cancel
 		}
+		w.mu.Unlock()
 	}
 	var used string
 	w.save("end this turn", func(s *Session) {
 		queuedByCodex := s.Active != nil && s.Active.CodexQueue != nil
 		s.Active = nil
 		if reader != nil {
-			if len(s.Queue) > 0 || queuedByCodex || s.Status == StatusCancelled {
+			if len(s.Queue) > 0 || s.Status == StatusCancelled {
 				reader.cancel()
 			} else {
 				// Publish the normal resting status before waiting for a draft.
@@ -413,13 +411,13 @@ func (w *worker) runTurn(ctx context.Context, session Session, active ActiveTurn
 		w.event(engine.Event{Type: engine.TypeNotice, Text: used})
 	}
 	if reader != nil {
-		reader.offer(ctx, live.Held, active.Prompt)
+		reader.offer(ctx, live.Suggestion, active.Prompt)
 		w.mu.Lock()
 		w.stopSuggestion = nil
 		w.mu.Unlock()
 	}
-	if req.PromptSuggestions && live != nil && live.Held != nil {
-		live.Held.Close()
+	if req.PromptSuggestions && live != nil && live.Suggestion != nil {
+		live.Suggestion.Close()
 	}
 	if err := os.RemoveAll(dir); err != nil {
 		fmt.Fprintln(w.stderr, "clean up this turn's files:", err)
@@ -442,9 +440,6 @@ func (w *worker) start(ctx context.Context, active ActiveTurn, compact bool, req
 	// Only a direct launch can take memory instructions and save acknowledgements.
 	// Keep the original request for both queue submission and queue recovery.
 	direct := req
-	// Only the direct CLI can offer a draft. A busy native writer must still
-	// be able to take the original request through its queue.
-	direct.Hold = req.Hold || req.PromptSuggestions
 	if memoryContext != "" {
 		if direct.RuntimeContext != "" {
 			direct.RuntimeContext += "\n\n"

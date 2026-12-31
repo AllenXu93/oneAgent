@@ -180,9 +180,9 @@ r:<machine>:<engine>:<native_id>       远端采集（ManagedID 非空时也走�
 
 「设置 → 对话」提供正文和输入框字体、文字大小、Markdown 代码大小、正文行高与内容宽度。示例使用本地固定文本。代码字号默认随正文缩放，舒适和宽分别将内容限制在 900 和 1160 个逻辑像素，全宽使用可用空间。专注阅读仍保留独立的行宽。重置仅恢复这组排版设置。
 
-「设置 → 对话 → 发送与阅读 → 推荐下一句」默认关闭。开启后，从当前窗口发送的本机 Codex 和 Claude Code 主会话在成功回复后，可能在空输入框里显示一条灰色建议。Tab 填入草稿，可继续编辑，按 Enter 才会发送。Esc 忽略，直接打字或切换会话也会清除建议。历史消息、远端会话、子 Agent 和后台任务不会触发推荐。
+「设置 → 对话 → 发送与阅读 → 推荐下一句」默认关闭。开启后，从当前窗口发送的本机 Codex、Claude Code、agy 和 Grok 主会话在成功回复后，可能在空输入框里显示一条灰色建议。Tab 填入草稿，可继续编辑，按 Enter 才会发送。Esc 忽略，直接打字或切换会话也会清除建议。历史消息、远端会话、子 Agent 和后台任务不会触发推荐。
 
-Codex 会在原线程上额外采样一次，Claude Code 使用支持该功能的 CLI 自带建议，均可能增加模型用量。没有合适的建议、CLI 不支持或请求超时，输入框照常可用。未采纳的建议不写入 oneAgent 的聊天记录。
+Codex 由 oneAgent 直接运行时会在原线程上额外采样一次。如果原会话由 Codex Desktop 等其他进程控制，经 oneAgent 发送的消息进入原生队列，回复后会用原模型和服务商在无工具的临时线程生成建议。只发送本轮提问和最终回复各自末尾最多 2400 个字符，不另附文件、图片或工具日志。临时线程不会出现在会话列表中。Claude Code 使用支持该功能的 CLI 自带建议。agy 和 Grok 在 ACP 模式下接收当前 agent 的原生建议，只有 CLI 发出 `prompt_suggestions_update` 时才显示，不调用其他服务或 MLX。原生建议和额外采样都可能增加模型用量。没有合适的建议、CLI 不支持或请求超时，输入框照常可用。未采纳的建议不写入 oneAgent 的聊天记录。
 
 在「发送与阅读」中可分别关闭后续消息默认排队、发送时跳到最新消息、方向键浏览历史输入。关闭默认排队后，发送普通消息时会尝试加入正在运行的轮次，Ctrl+Enter 临时反选。oneAgent 控制的 Codex 和 Claude Code 轮次可以中途接收图片。更改模型或推理强度的消息仍然排队。以上三组偏好分别保存在本机桌面状态的 `workspace_display`、`chat_appearance`、`chat_behavior` 中。
 
@@ -482,7 +482,7 @@ Open(key)
 - 进入编辑模式不需要按键回调：每帧的 `settleHistory` 比较绑定草稿与上次记录的 `shown`（打字/粘贴），以及 `TextArea.TextSelection()` 的 `to` 与上次记录的 `caret`（鼠标点击、方向键）；任一变化都置 `editing = true`。`rememberPrompt`（发送清空输入框）和打开无草稿的 session 会调用 `resetComposer` 回到未编辑；打开带草稿的 session 调用 `markEditing`。
 - 收到 ↑ 后 `promptHistory.at >= 0`，进入翻阅状态：此后的 ↑/↓ 始终切换历史，多行消息也不会把方向键让回给光标。←/→/Home/End/PageUp/PageDown 会调用 `endHistory`（同时置编辑模式）并照常移动光标；直接打字由 `settleHistory` 退出翻阅。↓ 越过最新一条恢复 `saved` 草稿；恢复的是空草稿时重新算未编辑。
 - 排队消息（`Send` 返回 `queued`）在输入框上方各占一行，一轮后面可以排多条，行尾是铅笔（`RemoveQueued` 后把文字和附件放回输入框/该 session 的草稿）、垃圾桶（只 `RemoveQueued`）和「steer」按钮（`Steer` 并移除该行）。每行只操作自己的 `TurnID`；消息开始运行时，transcript 里出现同 `TurnID` 的 user 事件，该行自动消失。`RemoveQueued` 只移除仍在 `Session.Queue` 里的消息；已经开始运行的会返回错误。
-- 「加入本轮」取决于运行中的轮次、驱动能力和消息设置。原 Codex 窗口持有写入权时，队列行显示「原窗口执行中」。如需立即插话，先从 oneAgent 队列取回消息，再到原窗口发送，避免重复。切换模型、推理强度或速度的消息需要单独执行。
+- 「加入本轮」取决于运行中的轮次、驱动能力和消息设置。原 Codex 窗口持有写入权时，只有原窗口能插话。本机纯文本消息可点「取回并复制」，确认移出队列后会保留草稿、复制文字并打开 Codex 原对话，粘贴发送即可。消息已开始执行时不会复制或跳转。切换模型、推理强度或速度的消息需要单独执行。
 
 - 模型/effort 目录：本机用 `clis.Models(ctx, {Name})`（`cli models` 同源）；远端用 `store.MachineInfo.Models`。没有目录时退回 `engine.Catalog` 的 builtin 值。
 - 发送时带 `Change` 只在用户显式改过时；提示「下一轮起生效」。运行中带 `Change` 的消息会排队而不是 steer（`Send` 的既有语义），界面上它的 steer 按钮置灰。

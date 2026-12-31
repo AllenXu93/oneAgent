@@ -369,6 +369,7 @@ func claudePrompt(req Request) (any, error) {
 }
 
 func (d claudeDriver) Start(ctx context.Context, req Request, sink Sink) (*Turn, error) {
+	req.Hold = req.Hold || req.PromptSuggestions
 	req, err := checkRequest(d, d.Capabilities(), req)
 	if err != nil {
 		return nil, err

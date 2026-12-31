@@ -153,3 +153,52 @@ func TestQueueSnapshotDoesNotDuplicateAcceptedEcho(t *testing.T) {
 		t.Fatalf("queue should only include the message still waiting: %+v", pending)
 	}
 }
+
+type externalQueueSource struct {
+	*fakeSource
+	removeErr error
+}
+
+func (s externalQueueSource) RemoveQueued(context.Context, string, string) error { return s.removeErr }
+
+func TestCodexExternalQueueTransfer(t *testing.T) {
+	for _, mode := range []string{"ready", "started", "image", "remote"} {
+		t.Run(mode, func(t *testing.T) {
+			f := externalQueueSource{fakeSource: newFakeSource(t)}
+			f.rows[1].NativeID = "native-id"
+			f.rows[1].Remote = mode == "remote"
+			if mode == "started" {
+				f.removeErr = context.Canceled
+			}
+			a := New(f)
+			key := f.rows[1].Key
+			a.openSession(key)
+			a.applyQueued(key, []store.QueuedMessage{{TurnID: "queued-id", Text: "补充要求", ExternalWriter: true, HasImages: mode == "image"}})
+			w := ui.NewTester(func(c *ui.Context) {
+				for _, p := range a.pendings(key) {
+					a.queuedRow(c, p)
+				}
+			}, 650, 100)
+			w.Frame()
+			if mode == "image" || mode == "remote" {
+				if w.HasText("取回并复制") || w.HasText("加入本轮") {
+					t.Fatal(w.Texts())
+				}
+				return
+			}
+			if err := w.Click("取回并复制"); err != nil {
+				t.Fatal(err)
+			}
+			a.watching.Wait()
+			a.drainMain()
+			w.Frame()
+			if mode == "started" {
+				if len(w.OpenedURLs()) > 0 || w.Clipboard() != "" || a.draft != "" || len(a.pending) != 1 {
+					t.Fatal("transferred a running message")
+				}
+			} else if len(w.OpenedURLs()) != 1 || w.OpenedURLs()[0] != "codex://threads/native-id" || w.Clipboard() != "补充要求" || a.draft != "补充要求" || len(a.pending) != 0 {
+				t.Fatalf("urls %v clipboard %q draft %q pending %d", w.OpenedURLs(), w.Clipboard(), a.draft, len(a.pending))
+			}
+		})
+	}
+}

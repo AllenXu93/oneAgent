@@ -2,6 +2,7 @@ package view
 
 import (
 	"fmt"
+	"net/url"
 	"strings"
 
 	"github.com/AllenXu93/oneAgent/engine"
@@ -575,15 +576,27 @@ func (a *App) queueIcon(c *ui.Context, mark *ui.SVG, tip string, color ui.Color,
 	}
 }
 
-// steerButton moves the message into the running turn. A message that belongs
-// to its own turn — a picture, or a model or effort change — cannot join the
-// process already running, so its button says why instead of failing.
+// Only the writer can steer a turn. Offer a manual handoff when the
+// original Codex thread and the entire text are available on this Mac.
 func (a *App) steerButton(c *ui.Context, p pendingSend) {
 	t := c.Theme()
 	label, reason := "等待下一轮", ""
 	if p.ExternalWriter {
-		label = "原窗口执行中"
-		reason = "当前轮由原 Codex 窗口控制。如需立即插话，请先从队列移除，再去原窗口发送。保留在这里"
+		if s, ok := a.session(p.Key); ok && s.Engine == "codex" && !s.Remote && s.NativeID != "" &&
+			!p.Uneditable && len(p.Attachments) == 0 && p.SteerReason == "" && strings.TrimSpace(p.Text) != "" {
+			btn := ui.ButtonBase(c).Label("取回并复制").Tooltip("原窗口控制本轮。移出队列、复制文字并打开 Codex 原对话，粘贴后即可插话。").
+				Height(24).Shrink(0).Padding(0, 7).Radius(6).Background(t.SurfaceHover).Center()
+			btn.Children(func() { ui.Text(c, "取回并复制").FontSize(11.5).TextColor(a.colors(c).action).SingleLine() })
+			if btn.Clicked() {
+				services := c.Services()
+				a.takeBackPending(p, func() {
+					services.WriteClipboard(steerPrompt(p))
+					services.OpenURL("codex://threads/" + url.PathEscape(s.NativeID))
+				})
+			}
+			return
+		}
+		reason = "本轮由原 Codex 窗口控制，只有在原窗口才能插话。保留在这里"
 	} else if !p.Steerable {
 		reason = p.SteerReason
 		if reason == "" {
