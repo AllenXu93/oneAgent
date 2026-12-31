@@ -6,6 +6,8 @@ import (
 
 	"github.com/AllenXu93/oneAgent/app/desktop/internal/model"
 	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/markdown"
+	"github.com/egoist/mygo/ui/markdown/parser"
 )
 
 var scheduledMark = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
@@ -38,14 +40,19 @@ func (a *App) scheduledTask(c *ui.Context, t *model.Turn, running bool) {
 			ui.Icon(c, scheduledMark).Size(12, 12).TextColor(muted)
 			ui.Text(c, "由定时任务发送").FontSize(11.5).TextColor(muted)
 		})
-		ui.Column(c).MaxWidthPercent(72).Padding(9, 13).Radius(14).Gap(6).
-			Background(a.colors(c).bubble).Children(func() {
-			long := utf8.RuneCountInString(task.Prompt) > 60 || strings.Count(task.Prompt, "\n") >= 2
-			body := ui.Text(c, task.Prompt).FontSize(14)
-			if long && !t.PromptOpen {
-				body.MaxLines(2)
+		bubble := ui.Column(c).MaxWidthPercent(72).Padding(10, 15).Radius(16).Gap(6).
+			Background(a.colors(c).bubble)
+		prompt := ui.Local(bubble, "scheduled-prompt", func() scheduledPrompt { return scheduledPrompt{} })
+		if prompt.source != task.Prompt {
+			*prompt = prepareScheduledPrompt(task.Prompt)
+		}
+		bubble.Children(func() {
+			if prompt.long && !t.PromptOpen {
+				ui.Text(c, prompt.preview).FontSize(a.md.Theme.FontSize).LineHeight(a.md.Theme.LineHeight).MaxLines(2)
+			} else {
+				markdown.View(c, prompt.body, &markdown.Options{Theme: a.md.Theme, CodeBlock: scheduledCode}).FillWidth()
 			}
-			if long {
+			if prompt.long {
 				label := "显示更多"
 				if t.PromptOpen {
 					label = "收起"
@@ -54,6 +61,64 @@ func (a *App) scheduledTask(c *ui.Context, t *model.Turn, running bool) {
 			}
 		})
 	})
+}
+
+// The collapsed preview and the expanded Markdown are both derived from the
+// original prompt. Preserve explicit line breaks in prose without touching code.
+type scheduledPrompt struct {
+	source, preview, body string
+	long                  bool
+}
+
+func prepareScheduledPrompt(src string) scheduledPrompt {
+	p := scheduledPrompt{source: src, long: utf8.RuneCountInString(src) > 60 || strings.Count(src, "\n") >= 2}
+	doc := parser.Parse(src)
+	var body strings.Builder
+	var preview []string
+	addLine := func(line string) {
+		if line = strings.TrimSpace(line); line != "" {
+			preview = append(preview, line)
+		}
+	}
+	start := 0
+	for i := 1; i < doc.Len(); i++ {
+		in := doc.Inlines(i)
+		line := 0
+		for k, n := range in {
+			if n.Kind == parser.SoftBreak {
+				body.WriteString(src[start:n.Start])
+				body.WriteString("  ")
+				start = n.Start
+			}
+			if p.long && len(preview) < 2 && (n.Kind == parser.SoftBreak || n.Kind == parser.LineBreak) {
+				addLine(parser.PlainText(in[line:k]))
+				line = k + 1
+			}
+		}
+		if p.long && len(preview) < 2 {
+			switch doc.Block(i).Kind {
+			case parser.CodeBlock, parser.MathBlock, parser.HTMLBlock:
+				for k := 0; k < doc.LineCount(i) && len(preview) < 2; k++ {
+					text, _ := doc.Line(i, k)
+					addLine(text)
+				}
+			default:
+				addLine(parser.PlainText(in[line:]))
+			}
+		}
+	}
+	p.preview = strings.Join(preview, "\n")
+	p.body = src
+	if start > 0 {
+		body.WriteString(src[start:])
+		p.body = body.String()
+	}
+	return p
+}
+
+func scheduledCode(c *ui.Context, b *markdown.CodeBlockView) {
+	ui.Column(c).AlignSelf(ui.Stretch).Radius(10).Clip().Padding(6, 0, 0, 0).
+		Background(c.Theme().Text.Alpha(0.08)).Children(func() { b.Body(c) })
 }
 
 func scheduleToggle(c *ui.Context, label string, open *bool, check bool) {
