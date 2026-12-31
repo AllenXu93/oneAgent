@@ -124,6 +124,10 @@ export function assistant(bot, settings) {
       base.model = cfg.model
       base.model_ready = cfg.key_set
     }
+    if (op === 'models') {
+      check(host_id, '请在本机检查模型')
+      return settings.models(config).then(models => ({ ...base, models }))
+    }
     if (op === 'settings' || op === 'save') return { ...base, settings: settings.read() }
     if (!settings.enabled) return base
     if (op === 'notifications') return { ...base, alerts: alerts(after, scope) }
@@ -308,7 +312,7 @@ export async function serveAssistant(bot, path, owner, settings, prepared) {
         data += chunk
         check(data.length <= 65536, '请求太大')
       }
-      res.end(JSON.stringify(handle(JSON.parse(data))))
+      res.end(JSON.stringify(await handle(JSON.parse(data))))
     } catch (err) {
       if (err instanceof UserError) res.writeHead(400).end(JSON.stringify({ error: err.message }))
       else res.writeHead(500).end('{}')

@@ -68,3 +68,39 @@ test('settings never echo keys and require a fresh key on destination change', (
   assert.equal(call({op:'create',id:'request1'}).threads.length,0)
   bot.db.close()
 })
+
+test('local model discovery uses the draft endpoint without changing settings or leaking keys', async t => {
+  const bot = new Bot({ shared:true, api:{ endpoint:'mock' } })
+  t.after(() => bot.db.close())
+  const requests = []
+  let response = () => Response.json({ data:[{id:'k3'}, {id:'a/b'}, {id:'k3'}, {}, {id:'bad id'}] })
+  const settings = assistantSettings(bot, '助理', null, async (url, init) => {
+    requests.push([url, init.headers.Authorization, init.redirect])
+    return response()
+  })
+  const call = assistant(bot, settings)
+  const saved = { ...settings.read(), enabled:false, api_key:'stored-key' }
+  settings.save(saved)
+  const before = settings.read()
+  const list = config => call({ op:'models', host_id:'local', config })
+  const result = await list({url:saved.url+'/'})
+  assert.deepEqual(result.models, ['k3','a/b'])
+  assert.ok(!JSON.stringify(result).includes(saved.api_key))
+  await assert.rejects(async () => list({url:saved.url+'/other'}), /重新输入/)
+  await assert.rejects(async () => list({url:'http://example.org',api_key:'new-key'}), /HTTPS/)
+  await assert.rejects(async () => call({op:'models',config:saved}), /本机/)
+  const draft = {url:'https://example.org/v1/', api_key:'new-key'}
+  await list(draft)
+  assert.deepEqual(requests, [
+    [saved.url+'/models','Bearer stored-key','error'],
+    ['https://example.org/v1/models','Bearer new-key','error']
+  ])
+  response = () => new Response('echo stored-key', {status:401})
+  await assert.rejects(async () => list(draft), e => /401/.test(e.message) && !e.message.includes('stored-key'))
+  response = () => Response.json({data:[]})
+  await assert.rejects(async () => list(draft), /手动/)
+  response = () => new Response('invalid')
+  await assert.rejects(async () => list(draft), /手动/)
+  assert.deepEqual(settings.read(),before)
+  assert.equal(bot.model,null)
+})

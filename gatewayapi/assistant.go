@@ -1,6 +1,6 @@
 package gatewayapi
 
-// AssistantRequest never carries an owner. Only save accepts Config. ID is the
+// AssistantRequest never carries an owner. Local model discovery and save accept Config. ID is the
 // client's stable idempotency key for create and send, not a thread ID.
 type AssistantRequest struct {
 	HostID      string            `json:"host_id,omitempty"`
@@ -97,6 +97,7 @@ type AssistantDirectory struct {
 	Next    string   `json:"next,omitempty"`
 }
 type AssistantSnapshot struct {
+	Models     []string            `json:"models,omitempty"`
 	Model      string              `json:"model,omitempty"`
 	ModelReady bool                `json:"model_ready,omitempty"`
 	Hosts      []AssistantHost     `json:"hosts,omitempty"`

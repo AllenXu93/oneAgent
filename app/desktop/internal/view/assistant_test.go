@@ -532,3 +532,62 @@ func TestAssistantMachineSwitchPreservesDraftOnlyOnOrigin(t *testing.T) {
 		t.Fatal("lost notification host")
 	}
 }
+
+type modelPickerSource struct {
+	*fakeSource
+	request gatewayapi.AssistantRequest
+}
+
+func (f *modelPickerSource) Assistant(_ context.Context, p gatewayapi.AssistantRequest) (gatewayapi.AssistantSnapshot, error) {
+	f.request = p
+	out := gatewayapi.AssistantSnapshot{Host: &gatewayapi.AssistantHost{ID: "here", Local: true}}
+	switch p.Op {
+	case "settings":
+		out.Settings = &gatewayapi.AssistantSettings{URL: "https://model.test/v1", Model: "custom", KeySet: true}
+	case "models":
+		out.Models = []string{"k3", "k3.1-pro", "other"}
+	case "save":
+		out.Settings = &gatewayapi.AssistantSettings{Model: p.Config.Model, KeySet: true}
+	}
+	return out, nil
+}
+
+func TestAssistantModelPicker(t *testing.T) {
+	s := &modelPickerSource{fakeSource: newFakeSource(t)}
+	a := New(s)
+	a.assistant = &assistantState{hostID: "here"}
+	a.openAssistant("settings")
+	a.watching.Wait()
+	tt := ui.NewTester(a.View, 1030, 780)
+	tt.Frame()
+	tt.Frame()
+	cfg := a.assistant.edit
+	cfg.APIKey = "draft-key"
+	click := func(name string) {
+		t.Helper()
+		if err := tt.Click(name); err != nil {
+			t.Fatalf("%v %v", err, tt.Texts())
+		}
+		a.watching.Wait()
+		tt.Frame()
+		tt.Frame()
+	}
+	click("检查模型")
+	if s.request.Op != "models" || s.request.Config.URL != cfg.URL || s.request.Config.APIKey != "draft-key" || a.assistant.edit != cfg || cfg.Model != "custom" || !tt.HasText("other") {
+		t.Fatalf("missing choices or draft changed: %v", tt.Texts())
+	}
+	tt.Type("pro")
+	tt.Frame()
+	if tt.HasText("other") || !tt.HasText("k3.1-pro") {
+		t.Fatalf("search: %v", tt.Texts())
+	}
+	click("k3.1-pro")
+	if cfg.Model != "k3.1-pro" || cfg.APIKey != "draft-key" || s.request.Op != "models" {
+		t.Fatal("selection should only edit the draft")
+	}
+	cfg.Model = "custom-v2"
+	click("保存设置")
+	if s.request.Op != "save" || s.request.Config.Model != "custom-v2" || a.assistant.edit.APIKey != "" || len(a.assistant.models) != 0 {
+		t.Fatal("manual override or credential reset failed")
+	}
+}

@@ -27,6 +27,7 @@ func (st *assistantState) selectHost(id string) {
 	st.directory = nil
 	st.profile = nil
 	st.edit = nil
+	st.models = nil
 	st.retry = gatewayapi.AssistantRequest{}
 	st.data = gatewayapi.AssistantSnapshot{}
 	st.list = ui.ListState{}

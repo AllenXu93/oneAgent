@@ -22,7 +22,10 @@ type assistantSource interface {
 	Assistant(context.Context, gatewayapi.AssistantRequest) (gatewayapi.AssistantSnapshot, error)
 }
 
+const assistantModelPicker = "assistant-model"
+
 type assistantState struct {
+	models                          []string
 	offerLogin                      bool
 	hosts                           []gatewayapi.AssistantHost
 	hostID, cwd                     string
@@ -134,6 +137,7 @@ func (st *assistantState) apply(p gatewayapi.AssistantRequest, out gatewayapi.As
 	}
 	st.saved = p.Op == "save"
 	st.edit = nil
+	st.models = nil
 	if cfg := out.Settings; cfg != nil {
 		st.edit = &gatewayapi.AssistantChange{Name: cfg.Name, Enabled: cfg.Enabled, URL: cfg.URL, Model: cfg.Model}
 	}
@@ -215,6 +219,13 @@ func (a *App) requestAssistant(p gatewayapi.AssistantRequest, background bool) {
 	gen := st.generation
 	st.busy = !background
 	st.saved = false
+	if p.Op == "models" {
+		st.models = nil
+		st.err = ""
+	}
+	if a.pickOpen == assistantModelPicker {
+		a.pickOpen = ""
+	}
 	discover := p.Op == "list" && st.templates == nil
 	first := !st.discovered
 	a.background(func() {
@@ -255,9 +266,19 @@ func (a *App) requestAssistant(p gatewayapi.AssistantRequest, background bool) {
 				st.err = err.Error()
 				st.retry = p
 				st.retry.Config = nil
-				if p.Op == "save_profile" {
+				if p.Op == "save_profile" || p.Op == "models" {
 					st.retry = gatewayapi.AssistantRequest{}
 				}
+				return
+			}
+			if p.Op == "models" {
+				st.retry = gatewayapi.AssistantRequest{}
+				if len(out.Models) == 0 {
+					st.err = "未获取模型列表，可手动填写模型"
+					return
+				}
+				st.models = out.Models
+				a.pickOpen, a.pickQuery, a.pickIndex, a.pickReveal = assistantModelPicker, "", 0, -1
 				return
 			}
 			st.apply(p, out)
@@ -429,15 +450,42 @@ func (a *App) assistantView(c *ui.Context) {
 					ui.Text(c, "昵称").FontSize(12)
 					ui.TextInput(c, &cfg.Name).FillWidth().Disabled(st.busy)
 					ui.Text(c, "API 根地址 · OpenAI Chat Completions").FontSize(12)
-					ui.TextInput(c, &cfg.URL).FillWidth().Disabled(st.busy)
-					ui.Text(c, "模型").FontSize(12)
-					ui.TextInput(c, &cfg.Model).FillWidth().Disabled(st.busy)
+					url := ui.TextInput(c, &cfg.URL).FillWidth().Disabled(st.busy)
 					hint := "未设置，仅支持 /help 等命令"
 					if data.Settings.KeySet {
 						hint = "已设置，留空保留。更换地址需重填"
 					}
 					ui.Text(c, "API Key").FontSize(12)
-					ui.TextInput(c, &cfg.APIKey).Password().Placeholder(hint).FillWidth().Disabled(st.busy)
+					key := ui.TextInput(c, &cfg.APIKey).Password().Placeholder(hint).FillWidth().Disabled(st.busy)
+					if url.Changed() || key.Changed() {
+						st.models = nil
+						st.saved = false
+						st.err = ""
+						if a.pickOpen == assistantModelPicker {
+							a.pickOpen = ""
+						}
+					}
+					ui.Text(c, "模型").FontSize(12)
+					ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
+						if ui.TextInput(c, &cfg.Model).Placeholder("可手动填写模型 ID").Grow(1).MinWidth(0).Disabled(st.busy).Changed() {
+							st.saved = false
+						}
+						if data.Local && st.hostID != "" {
+							if len(st.models) > 0 && !st.busy {
+								opts := make([]pickOption, 0, len(st.models))
+								for _, id := range st.models {
+									opts = append(opts, pickOption{label: id, value: id, checked: id == cfg.Model})
+								}
+								a.pickChip(c, assistantModelPicker, "选择模型 · "+strconv.Itoa(len(opts)), "选择模型", pickSpec{
+									search: true, placeholder: "搜索模型", large: true, min: 210, max: 360,
+									sections: []pickSection{{options: opts}},
+								}, func(id string) { cfg.Model = id; st.saved = false })
+							}
+							if ui.Button(c, "检查模型").Height(32).FontSize(13).Disabled(st.busy).Clicked() {
+								a.askAssistant(gatewayapi.AssistantRequest{Op: "models", Config: &gatewayapi.AssistantChange{URL: cfg.URL, APIKey: cfg.APIKey}})
+							}
+						}
+					})
 					if ui.PrimaryButton(c, "保存设置").Disabled(st.busy).Clicked() {
 						change := *cfg
 						a.askAssistant(gatewayapi.AssistantRequest{Op: "save", Config: &change})

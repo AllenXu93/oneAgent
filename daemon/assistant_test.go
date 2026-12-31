@@ -38,6 +38,9 @@ func TestAssistantDaemonSocket(t *testing.T) {
 	if err != nil || !out.Enabled || out.ThreadID != p.ThreadID {
 		t.Fatalf("%+v %v", out, err)
 	}
+	if _, err = client.Assistant(ctx, gatewayapi.AssistantRequest{Op: "models", HostID: "other", Config: &gatewayapi.AssistantChange{APIKey: "draft"}}); err == nil {
+		t.Fatal("forwarded model credentials to a remote host")
+	}
 	f.remoteCfgMu.Lock()
 	f.remoteOn = false
 	f.remoteCfgMu.Unlock()

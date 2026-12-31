@@ -15,6 +15,9 @@ func (f *Fleet) Assistant(ctx context.Context, p gatewayapi.AssistantRequest) (o
 	if h != nil && p.HostID == h.id {
 		return h.call(ctx, p)
 	}
+	if p.Op == "models" {
+		return out, errors.New("请在本机检查模型")
+	}
 	if p.Op == "hosts" && h != nil {
 		out = emptyAssistant()
 		out.Hosts = []gatewayapi.AssistantHost{h.info()}
