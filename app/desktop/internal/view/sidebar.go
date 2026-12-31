@@ -27,9 +27,9 @@ func (a *App) sidebarResult(action string, err error) {
 func (a *App) sidebar(c *ui.Context) {
 	t := c.Theme()
 	colors := a.colors(c)
-	all := a.sessions
 	home := a.mode == modeHome
 	visible, roots := a.sidebarTree()
+	total, archived := a.treeCache.total, a.treeCache.archived
 
 	ui.Column(c).Fill().Background(colors.sidebar).BorderEndWidth(1).BorderColor(t.Border).
 		Children(func() {
@@ -103,7 +103,7 @@ func (a *App) sidebar(c *ui.Context) {
 				gutter = 0
 			}
 			ui.Column(c).Grow(1).FillWidth().Padding(4, gutter).Children(func() {
-				if len(all) == 0 && len(roots) == 0 && (a.loadingList || a.listErr != "") {
+				if total == 0 && len(roots) == 0 && (a.loadingList || a.listErr != "") {
 					return
 				}
 				if home {
@@ -115,7 +115,7 @@ func (a *App) sidebar(c *ui.Context) {
 						if len(roots) == 0 {
 							message := "没有匹配的 session"
 							switch {
-							case len(all) == 0 && a.listErr == "":
+							case total == 0 && a.listErr == "":
 								message = "还没有会话"
 							case len(visible) == 0 && a.mode == int(tree.ByLocal):
 								message = "本机没有匹配的 session"
@@ -135,10 +135,10 @@ func (a *App) sidebar(c *ui.Context) {
 				// The footer's controls are icons: the bar is narrow enough
 				// that words break across lines, and the counts beside them
 				// carry the only text worth reading.
-				ui.Text(c, fmt.Sprintf("%d / %d", len(visible), len(all))).
+				ui.Text(c, fmt.Sprintf("%d / %d", len(visible), total)).
 					FontSize(10.5).TextColor(t.TextMuted).SingleLine().
-					Tooltip(fmt.Sprintf("共 %d 个会话，显示 %d 个", len(all), len(visible)))
-				if archived := a.archivedCount(); archived > 0 || a.onlyArchived() {
+					Tooltip(fmt.Sprintf("共 %d 个会话，显示 %d 个", total, len(visible)))
+				if archived > 0 || a.onlyArchived() {
 					tip := fmt.Sprintf("已归档 %d · 仅看已归档", archived)
 					fg := t.TextMuted
 					if a.onlyArchived() {
@@ -1278,15 +1278,35 @@ func (a *App) statusShortcuts(c *ui.Context, counts sidebarCounts) {
 	})
 }
 
+func (a *App) hiddenInSidebar(s *model.Session) bool {
+	return a.display.Workspace.HideSubagents && childAgent(s)
+}
+
+func (a *App) sidebarTotals() (total, archived int) {
+	for i := range a.sessions {
+		s := &a.sessions[i]
+		if a.hiddenInSidebar(s) {
+			continue
+		}
+		total++
+		if s.Archived {
+			archived++
+		}
+	}
+	return total, archived
+}
+
 func (a *App) filterSidebar(grouped bool) ([]model.Session, sidebarCounts) {
 	return a.filterSessionRows(sessionRowFilter{
 		grouped: grouped, sidebarWorkspace: true, cutoff: windowCutoff(a.windowChoice, time.Now()),
-		keepFollowed: a.mode == modeHome || a.mode == int(tree.ByActivity),
+		hideSubagents: a.display.Workspace.HideSubagents,
+		keepFollowed:  a.mode == modeHome || a.mode == int(tree.ByActivity),
 	})
 }
 
 type sessionRowFilter struct {
 	grouped, sidebarWorkspace, keepFollowed bool
+	hideSubagents                           bool
 	cutoff                                  time.Time
 }
 
@@ -1307,6 +1327,9 @@ func (a *App) filterSessionRows(filter sessionRowFilter) ([]model.Session, sideb
 	includeArchived := slices.Contains(a.statusChoices, sidebarArchived)
 	onlyArchived := a.onlyArchived()
 	for _, s := range rows {
+		if filter.hideSubagents && childAgent(&s) {
+			continue
+		}
 		if s.Archived && !includeArchived || !s.Archived && onlyArchived {
 			continue
 		}
@@ -1374,6 +1397,7 @@ func (a *App) sidebarTree() ([]model.Session, []*tree.Node) {
 	c.engines, c.workspace, c.statuses = slices.Clone(a.engineChoices), slices.Clone(a.workspaceChoices), slices.Clone(a.statusChoices)
 	c.mode = a.mode
 	c.sessions, c.workspaces = a.sessionsRev, a.workspacesRev
+	c.total, c.archived = a.sidebarTotals()
 	c.visible, c.counts = a.filterSidebar(a.mode != modeHome)
 	if a.mode == modeHome {
 		c.roots = nil

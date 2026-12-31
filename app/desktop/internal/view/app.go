@@ -413,9 +413,7 @@ func newApp(src source.Source) *App {
 // that has no window to show first.
 func (a *App) loadSync() {
 	a.refreshSync()
-	if len(a.sessions) > 0 {
-		a.openSession(a.sessions[0].Key)
-	}
+	a.openFirstSession()
 }
 
 // Attach gives the app its window, for updates from a running turn, and
@@ -503,7 +501,13 @@ func (a *App) openFirstSession() {
 	a.loadingList = false
 	if a.selected == "" && len(a.sessions) > 0 && a.assistant == nil &&
 		a.settings == nil && a.board == nil && a.newChat == nil && a.recap == nil && a.completions.target.Session == "" {
-		a.openSession(a.sessions[0].Key)
+		for i := range a.sessions {
+			s := &a.sessions[i]
+			if !a.hiddenInSidebar(s) {
+				a.openSession(s.Key)
+				return
+			}
+		}
 	}
 }
 
@@ -620,6 +624,7 @@ type sidebarTreeCache struct {
 	sessions, workspaces         uint64
 	timeline                     homeTimeline
 	counts                       sidebarCounts
+	total, archived              int
 	visible                      []model.Session
 	roots                        []*tree.Node
 }

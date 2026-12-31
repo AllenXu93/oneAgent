@@ -233,3 +233,41 @@ func TestSettingsGatewayRequiresNewToken(t *testing.T) {
 		t.Fatal("new connection not applied")
 	}
 }
+
+func TestShowSubagentsSetting(t *testing.T) {
+	src := &displaySource{fakeSource: newFakeSource(t)}
+	src.rows = sidebarAgentRows()
+	a := New(src)
+	parent := "codex:parent"
+	hasBranch := func(a *App) bool {
+		a.sidebarTree()
+		return a.treeCache.timeline.branches[parent] != nil
+	}
+	if !hasBranch(a) {
+		t.Fatal("missing child branch by default")
+	}
+	a.openSettings()
+	a.settings.tab = 1
+	w := ui.NewTester(a.View, 1160, 800)
+	w.Frame()
+	clickAccess(t, w, "开关 · 显示子 Agent")
+	if hasBranch(a) || !src.prefs.Workspace.HideSubagents {
+		t.Fatal("toggle did not hide the child branch and save the preference")
+	}
+	reopened := New(src)
+	if reopened.selected != parent {
+		t.Fatalf("startup selected %q instead of the visible main session", reopened.selected)
+	}
+	if hasBranch(reopened) || len(reopened.treeCache.visible) != 1 || reopened.treeCache.visible[0].Key != parent {
+		t.Fatal("sidebar did not restore the hidden preference")
+	}
+	_, children := familyLinks(reopened.treeCache.visible[0], reopened.sessions)
+	if len(children) != 1 || children[0].Key != "codex:child" {
+		t.Fatal("hiding a child removed it from the main conversation")
+	}
+	w.Frame()
+	clickAccess(t, w, "开关 · 显示子 Agent")
+	if !hasBranch(a) || src.prefs.Workspace.HideSubagents {
+		t.Fatal("toggle did not restore the child branch")
+	}
+}
