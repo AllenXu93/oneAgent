@@ -35,6 +35,8 @@ type settingsState struct {
 	wsEditPaths     []string
 	wsEditGroup     string
 	wsEditMulti     bool
+	wsSavedPaths    []string
+	wsRenamed       bool
 	wsMappingOpen   bool
 	wsMappingGroup  string
 	returnHandoff   *linkedCreateForm
@@ -343,21 +345,34 @@ func (a *App) applyRemoteSettings(s *settingsState, st source.RemoteSettings) {
 	s.remoteToken = ""
 }
 
-// saveRemoteSettings writes the form to the daemon, which applies it at once
-// and keeps it in the config file for the next start.
-func (a *App) saveRemoteSettings() {
+func (s *settingsState) remoteDirty() bool {
+	return s.remoteURL != s.remote.URL || s.remoteCA != s.remote.CA || s.remoteToken != ""
+}
+
+func (a *App) saveRemoteSettings() { a.writeRemoteSettings(false) }
+
+// A mode switch uses the last accepted connection, including the stored token.
+// Only the explicit Save action submits the contents of the editor.
+func (a *App) writeRemoteSettings(modeOnly bool) {
 	s := a.settings
 	src, ok := a.src.(source.RemoteConfigurer)
 	if s == nil || !ok || s.remoteSaving || s.remoteLoading {
 		return
 	}
 	// Older daemons reuse the stored token on every blank submission.
-	if url := strings.TrimSpace(s.remoteURL); s.remote.TokenSet && url != "" && s.remoteToken == "" && strings.TrimRight(url, "/") != strings.TrimRight(s.remote.URL, "/") {
+	if url := strings.TrimSpace(s.remoteURL); !modeOnly && s.remote.TokenSet && url != "" && s.remoteToken == "" && strings.TrimRight(url, "/") != strings.TrimRight(s.remote.URL, "/") {
 		s.remoteOn, s.remoteSaved, s.remoteErr = s.remote.Enabled, false, "更换网关地址时请重新填写访问令牌"
 		return
 	}
 	change := source.RemoteSettingsChange{
 		Enabled: s.remoteOn, URL: s.remoteURL, Token: s.remoteToken, CA: s.remoteCA,
+	}
+	if modeOnly {
+		change.URL, change.Token, change.CA = s.remote.URL, "", s.remote.CA
+		if change.Enabled && strings.TrimSpace(change.URL) == "" {
+			s.remoteOn, s.remoteSaved, s.remoteErr = s.remote.Enabled, false, "请先保存网关地址，再开启远程模式"
+			return
+		}
 	}
 	s.remoteSaving, s.remoteErr, s.remoteSaved = true, "", false
 	a.background(func() {
@@ -377,8 +392,18 @@ func (a *App) saveRemoteSettings() {
 				s.remoteOn = s.remote.Enabled
 			} else {
 				s.remoteErr = ""
-				s.remoteSaved = true
-				a.applyRemoteSettings(s, st)
+				// Preserve any fields edited after the request left this window.
+				if s.remoteURL == change.URL {
+					s.remoteURL = st.URL
+				}
+				if s.remoteCA == change.CA {
+					s.remoteCA = st.CA
+				}
+				if s.remoteToken == change.Token {
+					s.remoteToken = ""
+				}
+				s.remote, s.remoteOn = st, st.Enabled
+				s.remoteSaved = !s.remoteDirty()
 			}
 			if a.win != nil {
 				a.win.Invalidate()

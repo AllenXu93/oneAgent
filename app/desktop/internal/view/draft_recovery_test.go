@@ -308,7 +308,7 @@ func TestInspectorResizeKeepsTarget(t *testing.T) {
 		w.Frame()
 		saveRenderIfRequested(t, w, fmt.Sprintf("inspector-%d.png", width))
 		stop, hasStop := w.Access("停止本轮")
-		send, hasSend := w.Access("发送")
+		send, hasSend := w.AccessByRole(ui.RoleButton, "排队")
 		if !hasSend || !hasStop || !w.HasText("排队") || stop.Bounds.X+stop.Bounds.W > send.Bounds.X || send.Bounds.X+send.Bounds.W > float32(width) {
 			t.Fatalf("width %d stop %+v queue %+v", width, stop.Bounds, send.Bounds)
 		}

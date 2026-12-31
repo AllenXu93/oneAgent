@@ -29,12 +29,12 @@ func (a *App) settingsRemote(c *ui.Context) {
 		return
 	}
 	preferenceGroup(c, "远程访问", func() {
-		preferenceRow(c, "远程模式", "通过网关访问其他机器的会话。关闭后仍保留连接配置。", func() {
+		preferenceRow(c, "远程模式", "开关只使用已保存的网关配置。关闭后仍保留配置。", func() {
 			if s.remote.Enabled && s.remote.Connected {
 				badge(c, "已连接", t.Success, tint(t.Success, .12))
 			}
 			if ui.Switch(c, &s.remoteOn).Label("远程模式").Disabled(s.remoteSaving).Changed() {
-				a.saveRemoteSettings()
+				a.writeRemoteSettings(true)
 			}
 		})
 	})
@@ -52,7 +52,7 @@ func (a *App) settingsRemote(c *ui.Context) {
 			}
 			ui.Row(c).FillWidth().Gap(10).AlignItems(ui.Center).Padding(12, 0).Children(func() {
 				ui.Text(c, item.label).FontSize(13).Width(112)
-				field := ui.TextInput(c, item.value).Label(item.label).Grow(1).MinWidth(0).ReadOnly(s.remoteSaving).Padding(8, 10).Background(t.Background)
+				field := ui.TextInput(c, item.value).Label(item.label).Grow(1).MinWidth(0).Padding(8, 10).Background(t.Background)
 				hint := item.hint
 				if item.value == &s.remoteToken {
 					field.Password()
@@ -61,16 +61,20 @@ func (a *App) settingsRemote(c *ui.Context) {
 					}
 				}
 				if field.Placeholder(hint).Changed() {
-					s.remoteSaved = false
+					s.remoteSaved, s.remoteErr = false, ""
 				}
 			})
 		}
 	})
 	ui.Row(c).FillWidth().Gap(12).AlignItems(ui.Center).Children(func() {
-		if s.remoteErr != "" {
+		if s.remoteSaving {
+			ui.Text(c, "正在保存…").FontSize(12).TextColor(t.TextMuted)
+		} else if s.remoteErr != "" {
 			ui.Text(c, s.remoteErr).FontSize(12).TextColor(t.Danger).MinWidth(0).Shrink(1).Tooltip(s.remoteErr)
 		} else if s.remote.Error != "" {
 			ui.Text(c, s.remote.Error).FontSize(12).TextColor(t.Danger).MinWidth(0).Shrink(1).Tooltip(s.remote.Error)
+		} else if s.remoteDirty() {
+			ui.Text(c, "网关配置尚未保存").FontSize(12).TextColor(t.TextMuted)
 		} else if s.remoteSaved {
 			ui.Text(c, "已保存").FontSize(12).TextColor(t.Success)
 		}

@@ -80,9 +80,12 @@ func (a *App) settingsUsage(c *ui.Context) {
 	if !report.Costly {
 		modelValue = func(share usageShare) float64 { return float64(share.Calls) }
 		modelText = func(share usageShare) string { return fmt.Sprintf("%d 次", share.Calls) }
-		modelNote = "按调用次数，模型没有价格表"
+		modelNote = "按调用次数"
+		if !report.Priced {
+			modelNote = "按调用次数，模型没有价格表"
+		}
 	}
-	ui.Row(c).FillWidth().Gap(12).AlignItems(ui.Start).Children(func() {
+	usageCharts(c).Children(func() {
 		models := topShares(rankedShares(report.Models, modelValue), 5)
 		modelValues := make([]float64, len(models))
 		for i, share := range models {
@@ -106,7 +109,7 @@ func (a *App) settingsUsage(c *ui.Context) {
 	})
 	tokenShare := func(share usageShare) float64 { return float64(share.tokens()) }
 	tokenText := func(share usageShare) string { return tokenCount(share.tokens()) }
-	ui.Row(c).FillWidth().Gap(12).AlignItems(ui.Start).Children(func() {
+	usageCharts(c).Children(func() {
 		projects := topShares(rankedShares(report.Projects, modelValue), 5)
 		projectValues := make([]float64, len(projects))
 		for i, share := range projects {
@@ -137,7 +140,7 @@ func (a *App) settingsUsage(c *ui.Context) {
 func (a *App) usageFilterBar(c *ui.Context, s *settingsState, view *usageView) {
 	t := c.Theme()
 	facets := view.facets
-	ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
+	ui.Row(c).FillWidth().Wrap().Gap(8).AlignItems(ui.Center).Children(func() {
 		a.usageFilterChip(c, s, "usage-provider", "供应商", facets.providers,
 			&s.usageFilter.providers, providerLabel, nil)
 		a.usageFilterChip(c, s, "usage-model", "模型", facets.models, &s.usageFilter.models,
@@ -229,6 +232,23 @@ func (a *App) usageFilterChip(c *ui.Context, s *settingsState, id, title string,
 	})
 }
 
+// Available content after the settings navigation and page insets.
+func usageWidth(c *ui.Context) float32 {
+	width, _ := c.Size()
+	pad := float32(34)
+	if width < 900 {
+		pad = 20
+	}
+	return min(1050, width-clampFloat32(width*.19, 156, 224)) - 2*pad
+}
+
+func usageCharts(c *ui.Context) ui.Element {
+	if usageWidth(c) < 870 {
+		return ui.Column(c).FillWidth().Gap(12)
+	}
+	return ui.Row(c).FillWidth().Gap(12).AlignItems(ui.Start)
+}
+
 // usageKPIs is the summary row: what the window cost, how much it was used
 // and where the tokens went.
 func (a *App) usageKPIs(c *ui.Context, report usageReport) {
@@ -237,7 +257,7 @@ func (a *App) usageKPIs(c *ui.Context, report usageReport) {
 	days := float64(max(report.Days, 1))
 	cost := usd(total.CostUSD)
 	costNote := fmt.Sprintf("平均每天 %s", usd(total.CostUSD/days))
-	if !report.Costly {
+	if !report.Costly && !report.Priced {
 		cost = "未定价"
 		costNote = "没有找到价格表的模型"
 	}
@@ -245,22 +265,43 @@ func (a *App) usageKPIs(c *ui.Context, report usageReport) {
 	if readable := total.Input + total.CacheRead; readable > 0 {
 		hit = percentLabel(float64(total.CacheRead) / float64(readable))
 	}
-	ui.Row(c).FillWidth().Gap(10).AlignItems(ui.Stretch).Children(func() {
-		card := func(label, value, note string) {
-			ui.Column(c).Basis(0).Grow(1).Gap(2).Padding(11, 12).Radius(9).
-				Background(tint(t.Text, 0.03)).Children(func() {
-				ui.Text(c, label).FontSize(10).TextColor(t.TextMuted)
-				ui.Text(c, value).FontSize(16).FontWeight(700).SingleLine()
-				ui.Text(c, note).FontSize(9.5).TextColor(t.TextMuted).SingleLine().Tooltip(note)
-			})
-		}
-		card("估算花费", cost, costNote)
-		card("调用", fmt.Sprintf("%d", total.Calls), fmt.Sprintf("平均每天 %.1f 次", float64(total.Calls)/days))
-		card("输入", tokenCount(total.Input), "缓存命中 "+hit)
-		card("输出", tokenCount(total.Output), "输出 token")
-		card("缓存", tokenCount(total.CacheRead+total.CacheWrite),
-			fmt.Sprintf("读 %s · 写 %s", tokenCount(total.CacheRead), tokenCount(total.CacheWrite)))
-	})
+	cards := []struct{ label, value, note string }{
+		{"估算花费", cost, costNote},
+		{"调用", fmt.Sprintf("%d", total.Calls), fmt.Sprintf("平均每天 %.1f 次", float64(total.Calls)/days)},
+		{"输入", tokenCount(total.Input), "缓存命中 " + hit},
+		{"输出", tokenCount(total.Output), "输出 token"},
+		{"缓存", tokenCount(total.CacheRead + total.CacheWrite), "读 " + tokenCount(total.CacheRead) + " · 写 " + tokenCount(total.CacheWrite)},
+	}
+	width := usageWidth(c)
+	minCard := float32(132)
+	for _, card := range cards {
+		w, _ := c.MeasureText(0, ui.Span{Text: card.value, Size: 16, Weight: 700})
+		minCard = max(minCard, w+28)
+	}
+	draw := func(start, end int) {
+		ui.Row(c).FillWidth().Gap(10).AlignItems(ui.Stretch).Children(func() {
+			for _, card := range cards[start:end] {
+				ui.Column(c).Basis(0).Grow(1).MinWidth(0).Gap(2).Padding(11, 12).Radius(9).Background(tint(t.Text, .03)).Children(func() {
+					ui.Text(c, card.label).FontSize(11).TextColor(t.TextMuted)
+					ui.Text(c, card.value).FontSize(16).FontWeight(700).Tooltip(card.value)
+					ui.Text(c, card.note).FontSize(10.5).TextColor(t.TextMuted).Tooltip(card.note)
+				})
+			}
+		})
+	}
+	if width >= 5*minCard+40 {
+		draw(0, 5)
+	} else {
+		ui.Column(c).FillWidth().Gap(10).Children(func() {
+			if width < minCard*2+10 {
+				draw(0, 1)
+				draw(1, 2)
+			} else {
+				draw(0, 2)
+			}
+			draw(2, 5)
+		})
+	}
 	if report.Total.Unpriced {
 		var names []string
 		for _, model := range report.Models {
@@ -428,7 +469,13 @@ func usageDonut(c *ui.Context, title, note string, shares []usageShare, values [
 	format func(usageShare) string, label func(usageShare) string,
 	active map[string]bool, toggle func(string)) {
 	t := c.Theme()
-	ui.Column(c).Grow(1).Basis(0).Gap(10).Padding(14).Radius(9).Children(func() {
+	card := ui.Column(c).Gap(10).Padding(14).Radius(9)
+	if usageWidth(c) < 870 {
+		card.FillWidth()
+	} else {
+		card.Grow(1).Basis(0)
+	}
+	card.Children(func() {
 		ui.Column(c).Gap(1).Children(func() {
 			ui.Text(c, title).FontSize(12.5).FontWeight(600)
 			ui.Text(c, note).FontSize(10).TextColor(t.TextMuted).SingleLine().Tooltip(note)
@@ -469,10 +516,10 @@ func usageDonut(c *ui.Context, title, note string, shares []usageShare, values [
 					row.Children(func() {
 						ui.Box(c).Size(8, 8).Shrink(0).Radius(2).
 							Background(usagePalette[i%len(usagePalette)])
-						ui.Text(c, name).FontSize(10.5).Grow(1).SingleLine().Tooltip(share.Name)
+						ui.Text(c, name).FontSize(11).Grow(1).MinWidth(0).SingleLine().TruncateMiddle().Tooltip(share.Name)
 						ui.Text(c, percentLabel(share.Share)).FontSize(10.5).
 							TextColor(t.TextMuted).Width(46)
-						ui.Text(c, format(share)).FontSize(10.5).FontWeight(600).Width(70)
+						ui.Text(c, format(share)).FontSize(11).FontWeight(600).Shrink(0).SingleLine()
 					})
 				}
 			})
@@ -494,18 +541,29 @@ func (a *App) usageTable(c *ui.Context, report usageReport, groups []usageGroup)
 	}
 	ui.Column(c).FillWidth().Gap(0).Children(func() {
 		ui.Text(c, "模型明细").FontSize(12.5).FontWeight(600).Padding(0, 0, 4, 0)
-		ui.Row(c).FillWidth().Gap(10).Padding(0, 12, 6, 12).Children(func() {
-			ui.Text(c, "模型").FontSize(10).TextColor(t.TextMuted).Grow(1)
-			ui.Text(c, "工作区").FontSize(10).TextColor(t.TextMuted).Width(100)
-			ui.Text(c, "Agent").FontSize(10).TextColor(t.TextMuted).Width(76)
-			ui.Text(c, "机器").FontSize(10).TextColor(t.TextMuted).Width(92)
-			ui.Text(c, "调用").FontSize(10).TextColor(t.TextMuted).Width(50)
-			ui.Text(c, "输入").FontSize(10).TextColor(t.TextMuted).Width(58)
-			ui.Text(c, "输出").FontSize(10).TextColor(t.TextMuted).Width(58)
-			ui.Text(c, "缓存").FontSize(10).TextColor(t.TextMuted).Width(58)
-			ui.Text(c, "估算").FontSize(10).TextColor(t.TextMuted).Width(76)
-			ui.Text(c, "占比").FontSize(10).TextColor(t.TextMuted).Width(50)
-		})
+		compact := usageWidth(c) < 890
+		if !compact {
+			for _, g := range groups {
+				if len(fmt.Sprint(g.Calls)) > 7 || len(usd(g.CostUSD)) > 10 {
+					compact = true
+					break
+				}
+			}
+		}
+		if !compact {
+			ui.Row(c).FillWidth().Gap(10).Padding(0, 12, 6, 12).Children(func() {
+				ui.Text(c, "模型").FontSize(10).TextColor(t.TextMuted).Grow(1)
+				ui.Text(c, "工作区").FontSize(10).TextColor(t.TextMuted).Width(100)
+				ui.Text(c, "Agent").FontSize(10).TextColor(t.TextMuted).Width(76)
+				ui.Text(c, "机器").FontSize(10).TextColor(t.TextMuted).Width(92)
+				ui.Text(c, "调用").FontSize(10).TextColor(t.TextMuted).Width(50)
+				ui.Text(c, "输入").FontSize(10).TextColor(t.TextMuted).Width(58)
+				ui.Text(c, "输出").FontSize(10).TextColor(t.TextMuted).Width(58)
+				ui.Text(c, "缓存").FontSize(10).TextColor(t.TextMuted).Width(58)
+				ui.Text(c, "估算").FontSize(10).TextColor(t.TextMuted).Width(76)
+				ui.Text(c, "占比").FontSize(10).TextColor(t.TextMuted).Width(50)
+			})
+		}
 		for _, g := range groups {
 			g := g
 			share := 0.0
@@ -514,7 +572,25 @@ func (a *App) usageTable(c *ui.Context, report usageReport, groups []usageGroup)
 			}
 			cost := usd(g.CostUSD)
 			if g.Unpriced && g.CostUSD <= 0 {
-				cost = "?"
+				cost = "未定价"
+			}
+			if compact {
+				ui.Column(c).FillWidth().Gap(4).Padding(9, 8).Children(func() {
+					ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
+						ui.Text(c, g.Model).Grow(1).MinWidth(0).SingleLine().TruncateMiddle().Tooltip(g.Model).FontSize(12).FontWeight(600)
+						ui.Text(c, cost).FontWeight(600).FontSize(12).Shrink(0)
+						ui.Text(c, percentLabel(share)).FontSize(11).TextColor(t.TextMuted).Shrink(0)
+					})
+					meta := g.Project + " · " + g.Engine + " · " + g.Machine
+					ui.Text(c, meta).SingleLine().TruncateMiddle().FillWidth().Tooltip(meta).FontSize(11).TextColor(t.TextMuted)
+					ui.Row(c).Wrap().FillWidth().Gap(12).Children(func() {
+						for _, value := range []string{fmt.Sprintf("%d 次调用", g.Calls), "输入 " + tokenCount(g.Input), "输出 " + tokenCount(g.Output), "缓存 " + tokenCount(g.CacheRead+g.CacheWrite)} {
+							ui.Text(c, value).SingleLine().FontSize(11)
+						}
+					})
+				})
+				ui.Divider(c)
+				continue
 			}
 			row := ui.Row(c).FillWidth().Gap(10).AlignItems(ui.Center).Padding(7, 12).Radius(7)
 			if row.Hovered() {
@@ -531,7 +607,7 @@ func (a *App) usageTable(c *ui.Context, report usageReport, groups []usageGroup)
 				ui.Text(c, g.Project).FontSize(11).TextColor(t.TextMuted).Width(100).
 					SingleLine().Tooltip(g.Project)
 				ui.Text(c, g.Engine).FontSize(11).TextColor(t.TextMuted).Width(76).SingleLine().Tooltip(g.Engine)
-				ui.Text(c, g.Machine).FontSize(11).TextColor(t.TextMuted).Width(92).SingleLine()
+				ui.Text(c, g.Machine).FontSize(11).TextColor(t.TextMuted).Width(92).SingleLine().TruncateMiddle().Tooltip(g.Machine)
 				ui.Text(c, fmt.Sprintf("%d", g.Calls)).FontSize(11).Width(50)
 				ui.Text(c, tokenCount(g.Input)).FontSize(11).TextColor(t.TextMuted).Width(58)
 				ui.Text(c, tokenCount(g.Output)).FontSize(11).TextColor(t.TextMuted).Width(58)

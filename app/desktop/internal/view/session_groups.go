@@ -102,7 +102,7 @@ func groupSessions(rows []*model.Session, parents map[string]string, now time.Ti
 	return roots, groups
 }
 
-func (g *sessionBranch) toggle(c *ui.Context, key string, expanded map[string]bool) {
+func (g *sessionBranch) toggle(c *ui.Context, key string, expanded map[string]bool, compact bool) {
 	t := c.Theme()
 	mark := chevronRightMark
 	if expanded[key] {
@@ -113,6 +113,12 @@ func (g *sessionBranch) toggle(c *ui.Context, key string, expanded map[string]bo
 		label = fmt.Sprintf("子会话 %d", len(g.children))
 	}
 	fold := ui.ButtonBase(c).Label("展开或收起子会话 · "+key).Expanded(expanded[key]).Gap(3).AlignItems(ui.Center).Padding(2, 4).Radius(5).Background(tint(t.TextMuted, .08))
+	if compact {
+		fold.Height(20).Padding(0, 4).Tooltip(childSummary(len(g.children), g.btw))
+		if g.waiting > 0 {
+			label = fmt.Sprint(len(g.children))
+		}
+	}
 	fold.Children(func() {
 		ui.Icon(c, mark).Size(10, 10).TextColor(t.TextMuted)
 		ui.Text(c, label).FontSize(11).TextColor(t.TextMuted).SingleLine()

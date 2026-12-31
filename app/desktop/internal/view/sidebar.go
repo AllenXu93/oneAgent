@@ -50,17 +50,17 @@ func (a *App) sidebar(c *ui.Context) {
 				} else {
 					a.sidebarRow(c, searchMark, "搜索", func() { a.searching = true })
 				}
-				a.sidebarRow(c, recapMark, "时间轴", func() { a.openRecap() })
+				a.sidebarModeRow(c, recapMark, "时间轴", a.recap != nil, a.openRecap, nil)
 				a.sidebarModeRow(c, assistantMark, "助理", a.assistant != nil, func() { a.openAssistant("list") }, nil)
 				ui.Column(c).FillWidth().Gap(1).Padding(2, 0).Children(func() {
-					a.sidebarModeRow(c, activityMark, "会话", a.assistant == nil && a.board == nil && a.mode == modeHome, func() {
+					a.sidebarModeRow(c, activityMark, "会话", a.assistant == nil && a.recap == nil && a.board == nil && a.mode == modeHome, func() {
 						if home && a.board == nil {
 							a.homeList.ScrollTo(0, ui.Start)
 							a.invalidate()
 						}
 						a.switchSidebarMode(modeHome)
 					}, nil)
-					a.sidebarModeRow(c, workspaceMark, "工作空间", a.assistant == nil && a.board == nil && a.mode == int(tree.ByWorkspace), func() {
+					a.sidebarModeRow(c, workspaceMark, "工作空间", a.assistant == nil && a.recap == nil && a.board == nil && a.mode == int(tree.ByWorkspace), func() {
 						a.switchSidebarMode(int(tree.ByWorkspace))
 					}, func() { a.pickWorkspaceDir() })
 					if a.newChat == nil {
@@ -124,7 +124,7 @@ func (a *App) sidebar(c *ui.Context) {
 							case len(visible) == 0 && a.mode == int(tree.ByLocal):
 								message = "本机没有匹配的 session"
 							}
-							ui.Text(c, message).FontSize(12).TextColor(t.TextMuted).Padding(10)
+							a.emptySessionList(c, message)
 							return
 						}
 						a.treeView(c, roots)
@@ -221,8 +221,11 @@ const sidebarRowHeight float32 = 28
 // its sidebar, and its calm is what makes a long list readable.
 func (a *App) sidebarRow(c *ui.Context, icon *ui.SVG, label string, run func()) ui.Element {
 	t := c.Theme()
-	row := ui.Row(c).FillWidth().Height(sidebarRowHeight).Gap(9).AlignItems(ui.Center).
+	row := ui.ButtonBase(c).Role(ui.RoleButton).Label(label).Justify(ui.Start).FillWidth().Height(sidebarRowHeight).Gap(9).AlignItems(ui.Center).
 		Padding(6, 8).Radius(8)
+	if icon == plusMark {
+		row.KeyShortcuts(ui.Cmd, ui.KeyN).Tooltip("新建对话")
+	}
 	if row.Hovered() {
 		row.Background(t.SurfaceHover)
 	}
@@ -285,7 +288,11 @@ func (a *App) sidebarSearch(c *ui.Context) {
 
 func (a *App) sidebarModeRow(c *ui.Context, icon *ui.SVG, label string, selected bool, run, create func()) {
 	t := c.Theme()
-	row := ui.Row(c).FillWidth().Height(26).Gap(9).AlignItems(ui.Center).Padding(5, 8).Radius(8).Selected(selected)
+	row := ui.ButtonBase(c).Role(ui.RoleButton).Label(label).Justify(ui.Start).FillWidth().Height(26).Gap(9).AlignItems(ui.Center).Padding(5, 8).Radius(8).AccessSelected(selected)
+	// A leaf button hides nested actions from the accessibility tree.
+	if create != nil {
+		row.Role(ui.RoleGroup)
+	}
 	switch {
 	case selected:
 		row.Background(tint(t.Text, 0.05))
@@ -301,7 +308,7 @@ func (a *App) sidebarModeRow(c *ui.Context, icon *ui.SVG, label string, selected
 		ui.Icon(c, icon).Size(15, 15).TextColor(fg)
 		ui.Text(c, label).FontSize(13).FontWeight(weight).TextColor(fg).SingleLine().Grow(1).
 			Shrink(1).MinWidth(0)
-		if create != nil && row.Hovered() {
+		if create != nil && (row.Hovered() || row.Focused()) {
 			add := ui.Row(c).Size(20, 20).Shrink(0).Radius(5).Justify(ui.Center).
 				AlignItems(ui.Center).Role(ui.RoleButton).Label("新建工作空间").
 				Tooltip("新建工作空间").OnClick(create)
@@ -1021,10 +1028,11 @@ func (a *App) sessionRow(c *ui.Context, item ui.TreeItemParts, n *tree.Node, ope
 // Starting a new conversation means the list has no current row: the window
 // is no longer showing the session it was on.
 func (a *App) sessionRowSelected(s *model.Session) bool {
-	return a.board == nil && a.selected == s.Key && a.newChat == nil && a.reviews.overview.NativeID == ""
+	return a.board == nil && a.assistant == nil && a.recap == nil && a.selected == s.Key && a.newChat == nil && a.reviews.overview.NativeID == ""
 }
 
 func (a *App) styleSessionRow(row ui.Element, t *ui.Theme, selected bool) {
+	row.AccessSelected(selected)
 	switch {
 	case selected:
 		row.Background(tint(colorsFor(a.theme, t.Dark).action, .105))

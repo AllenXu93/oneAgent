@@ -206,7 +206,7 @@ func (a *App) headerIcons(c *ui.Context, show, compact bool) {
 			}
 			ui.Row(c).Width(float32(n*26 + (n-1)*3))
 		}
-		more := ui.Row(c).Size(26, 26).Justify(ui.Center).AlignItems(ui.Center).
+		more := ui.ButtonBase(c).Role(ui.RoleButton).Size(26, 26).Justify(ui.Center).AlignItems(ui.Center).
 			Radius(7).Label("工具栏选项")
 		if a.headerAutoHide {
 			more.Background(tint(c.Theme().TextMuted, 0.08))
@@ -271,7 +271,7 @@ func iconAction(c *ui.Context, mark *ui.SVG, label, tip string) ui.Element {
 // opens a panel instead of running an action can hand it to pickOpenOn.
 func (a *App) headerGlyph(c *ui.Context, mark *ui.SVG, tip string, color ui.Color, active bool) ui.Element {
 	t := c.Theme()
-	btn := ui.Row(c).Size(26, 26).Justify(ui.Center).AlignItems(ui.Center).
+	btn := ui.ButtonBase(c).Size(26, 26).Justify(ui.Center).AlignItems(ui.Center).
 		Radius(7).Role(ui.RoleButton).Label(tip).Tooltip(tip)
 	if active {
 		btn.Background(t.Selection)
@@ -300,22 +300,24 @@ func (a *App) copyIcon(c *ui.Context, text, tip string) {
 // The toolbar and its compact menu share the same two actions. The terminal
 // mark opens a shell in the session's directory, and the engine's own icon
 // attaches the session's CLI to the conversation. A remote session has no
-// shell — only the attach. The icon of the open pane is lit, and clicking it
-// closes the pane; clicking the other one switches the pane to it.
+// shell — only the attach. Hiding a pane keeps the process running.
 func (a *App) terminalOption(kind string) pickOption {
 	pane := a.terminals[a.selected]
-	if kind == "shell" {
-		label := "目录终端"
-		if pane != nil && !pane.attach {
-			label = "关闭目录终端"
-		}
-		return pickOption{value: kind, label: label, checked: pane != nil && !pane.attach}
+	attach := kind == "attach"
+	label := "目录终端"
+	if attach {
+		label = "接管 CLI"
 	}
-	opt := pickOption{value: kind, label: "接管 CLI"}
+	if pane != nil && pane.attach != attach {
+		pane = pane.other
+	}
+	opt := pickOption{value: kind, label: label}
 	switch {
-	case pane != nil && pane.attach:
-		opt.label, opt.checked = "关闭接管 CLI 的终端", true
-	case runningStatus(a.detail.Session.Status) && pane == nil:
+	case pane != nil && !pane.hidden:
+		opt.label, opt.checked = "隐藏"+label, true
+	case pane != nil:
+		opt.label = "显示" + label
+	case attach && runningStatus(a.detail.Session.Status):
 		opt.label, opt.disabled = "会话正在运行，结束后才能接管 CLI", true
 	}
 	return opt
@@ -324,7 +326,7 @@ func (a *App) terminalOption(kind string) pickOption {
 func (a *App) toggleSessionTerminal(kind string) {
 	opt := a.terminalOption(kind)
 	if opt.checked {
-		a.closeTerminal(a.selected)
+		a.toggleTerminal()
 	} else if !opt.disabled {
 		a.openTerminal(kind)
 	}
@@ -340,10 +342,7 @@ func (a *App) terminalIcons(c *ui.Context) {
 	attach := a.terminalOption("attach")
 	tip, active, working := attach.label, attach.checked, attach.disabled
 	btn := ui.Row(c).Size(26, 26).Justify(ui.Center).AlignItems(ui.Center).
-		Radius(7).Background(tint(t.TextMuted, 0.08)).Label(tip)
-	if working {
-		btn.Tooltip(tip)
-	}
+		Radius(7).Background(tint(t.TextMuted, 0.08)).Role(ui.RoleButton).Focusable().Disabled(working).Label(tip).Tooltip(tip)
 	if active {
 		btn.Background(t.Selection)
 	} else if !working && btn.Hovered() {

@@ -52,14 +52,21 @@ func (a *App) View(c *ui.Context) {
 	}
 	// The sidebar's view switch also works with Command-1 and Command-2.
 	if a.settings == nil {
-		if a.board == nil && a.newChat == nil && !a.isReadingPaper() && a.pickOpen == "" && a.lightbox == nil && a.results.preview == nil && !a.toolbox.dialog {
+		shortcuts := a.board == nil && !a.isReadingPaper() && a.pickOpen == "" && a.lightbox == nil && a.results.preview == nil && !a.toolbox.dialog
+		if shortcuts {
+			c.OnShortcut(ui.Cmd, ui.KeyN, a.sidebarNewChat)
+			if a.newChat == nil && a.assistant == nil && a.recap == nil && a.canReturnToRecap() {
+				c.OnShortcut(ui.Cmd, ui.KeyBracketLeft, a.openRecap)
+			}
+		}
+		if shortcuts && a.newChat == nil {
 			c.OnShortcut(ui.Cmd, ui.KeyK, a.startSessionSwitch)
 			c.OnShortcut(ui.Cmd|ui.Shift, ui.KeyF, func() {
 				a.startSessionSwitch()
 				a.includeMessages = true
 			})
 			c.OnShortcut(ui.Cmd, ui.KeyJ, a.showAgentBoard)
-			if a.tabsAvailable() && a.terminals[a.selected] == nil {
+			if pane := a.terminals[a.selected]; a.tabsAvailable() && (pane == nil || pane.hidden) {
 				c.OnShortcut(ui.Cmd, ui.KeyT, func() { a.chooseSessionFor(switchNewTab) })
 				c.OnShortcut(ui.Cmd, ui.KeyD, func() { a.chooseSessionFor(switchBeside) })
 				if len(a.tabs.keys) > 1 {
@@ -422,6 +429,17 @@ func (a *App) main(c *ui.Context) {
 		if a.recap != nil {
 			a.recapView(c)
 			return
+		}
+		if a.canReturnToRecap() {
+			bar := ui.Row(c).FillWidth().Padding(4, 12).AlignItems(ui.Center).DragWindow()
+			back := false
+			bar.Children(func() {
+				back = ui.Button(c, "返回时间轴").KeyShortcuts(ui.Cmd, ui.KeyBracketLeft).FontSize(12).Padding(4, 9).Tooltip("回到刚才查看的轮次").Clicked()
+			})
+			if back {
+				a.openRecap()
+				return
+			}
 		}
 		if a.detail == nil {
 			if a.reviews.overview.NativeID != "" {

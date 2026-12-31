@@ -223,7 +223,9 @@ func findMenuRowRect(w *ui.Tester, triggerRect ui.Rect, label string) (ui.Rect, 
 	var best ui.Rect
 	found := false
 	for _, a := range w.AccessAll() {
-		if a.Name != label || math.Abs(float64(a.Bounds.Y-triggerRect.Y)) <= 2 {
+		// The focusable option includes its trailing check. Measure the
+		// inner text so the check is outside the rectangle under test.
+		if a.Role == ui.RoleListItem || a.Role == ui.RoleOption || a.Name != label || math.Abs(float64(a.Bounds.Y-triggerRect.Y)) <= 2 {
 			continue
 		}
 		if !found || a.Bounds.Y < best.Y {
@@ -446,7 +448,7 @@ func assertActionButtonsInWindow(t *testing.T, w *ui.Tester, winW, winH float32)
 		switch {
 		case a.Name == "停止本轮" || a.Description == "停止本轮，保留排队消息":
 			found["stop"] = a.Bounds
-		case a.Description == "发送" || a.Name == "发送":
+		case a.Name == "发送" || a.Name == "排队" && a.Role == ui.RoleButton:
 			found["send"] = a.Bounds
 		}
 	}

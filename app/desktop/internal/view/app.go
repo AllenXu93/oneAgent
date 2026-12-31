@@ -88,6 +88,7 @@ type App struct {
 	// text, and pickIndex the row the keyboard is on. One select opens at a
 	// time, so the three live here rather than in each caller.
 	pickOpen       string
+	pickReturn     string
 	pickQuery      string
 	pickIndexQuery string
 	pickIndex      int
@@ -136,6 +137,7 @@ type App struct {
 	// its own turns, so it neither disturbs the open conversation nor needs
 	// the reader to pick one first.
 	recap           *recapState
+	recapReturn     *recapState
 	assistant       *assistantState
 	assistantReturn *assistantState
 	assistantDrafts map[string]*string

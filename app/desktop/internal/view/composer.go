@@ -405,7 +405,7 @@ func (a *App) composer(c *ui.Context) {
 // attachButton opens the file picker; dropping and pasting work too.
 func (a *App) attachButton(c *ui.Context) {
 	t := c.Theme()
-	btn := ui.Row(c).Width(26).Height(26).Radius(13).
+	btn := ui.ButtonBase(c).Width(26).Height(26).Radius(13).
 		Justify(ui.Center).AlignItems(ui.Center).
 		Role(ui.RoleButton).Label("添加附件").Tooltip("添加附件：选择文件、拖入窗口或粘贴")
 	if btn.Hovered() {
@@ -427,9 +427,9 @@ func (a *App) attachButton(c *ui.Context) {
 func (a *App) stopButton(c *ui.Context, key string) {
 	t := c.Theme()
 	busy := a.stopping[key]
-	btn := ui.Row(c).Width(30).Height(30).Radius(15).
+	btn := ui.ButtonBase(c).Width(30).Height(30).Radius(15).
 		Justify(ui.Center).AlignItems(ui.Center).Background(t.SurfaceHover).
-		Role(ui.RoleButton).Label("停止本轮").Tooltip("停止本轮，保留排队消息")
+		Role(ui.RoleButton).Label("停止本轮").Disabled(busy).KeyShortcuts(ui.Cmd, ui.KeyPeriod).Tooltip("停止本轮，保留排队消息")
 	if btn.Hovered() && !busy {
 		btn.Background(t.Border)
 	}
@@ -440,6 +440,9 @@ func (a *App) stopButton(c *ui.Context, key string) {
 		}
 		ui.Icon(c, stopMark).Size(11, 11).TextColor(t.Text)
 	})
+	if !busy && a.pickOpen == "" && a.lightbox == nil && a.results.preview == nil && !a.toolbox.dialog {
+		c.OnWindowShortcut(ui.Cmd, ui.KeyPeriod, a.stopTurn)
+	}
 	if !busy && btn.Clicked() {
 		a.stopTurn()
 	}
@@ -449,7 +452,7 @@ func (a *App) stopButton(c *ui.Context, key string) {
 // control that waits while a request is on its way.
 func (a *App) sendButton(c *ui.Context, canSend bool) {
 	hint, caption := "发送", ""
-	if a.sending[a.selected] || a.detail.Session.Active {
+	if (a.sending[a.selected] || a.detail.Session.Active) && !strings.HasPrefix(strings.TrimSpace(a.draft), "/") {
 		hint, caption = "排队，本轮结束后发送", "排队"
 		if a.display.Behavior.PreferSteer && engineSteers(a.detail.Session.Engine) {
 			hint, caption = "优先加入本轮，无法加入时排队", ""
@@ -471,8 +474,9 @@ func (a *App) composerAction(c *ui.Context, label, caption string, canSend bool,
 	width := float32(30)
 	if caption != "" {
 		width = 46
+		label = caption
 	}
-	btn := ui.Row(c).Width(width).Height(30).Radius(15).
+	btn := ui.ButtonBase(c).Disabled(!canSend).Width(width).Height(30).Radius(15).
 		Justify(ui.Center).AlignItems(ui.Center).
 		Background(bg).Role(ui.RoleButton).Label(label).Tooltip(label)
 	if canSend && btn.Hovered() {

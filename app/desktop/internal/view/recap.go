@@ -58,9 +58,10 @@ type recapState struct {
 
 	// entries is oldest first, so the line reads top to bottom and the
 	// newest is at the end the reader opens on.
-	entries []*recapEntry
-	byKey   map[string]*recapEntry
-	enter   *recapEntry
+	entries   []*recapEntry
+	byKey     map[string]*recapEntry
+	enter     *recapEntry
+	returnKey string
 
 	expanded    map[string]bool
 	full        map[string]*model.Turn
@@ -145,6 +146,23 @@ func (a *App) openRecap() {
 	a.pickOpen = ""
 	a.stopConversationFeed()
 	a.completions.target = source.TurnCompletion{}
+	// Resume the same snapshot by session + turn identity. Indices can
+	// change when an earlier page finishes while the conversation is open.
+	if a.canReturnToRecap() {
+		st := a.recapReturn
+		a.assistant, a.recap, a.recapReturn = nil, st, nil
+		st.list.FollowEnd = false
+		for i, row := range recapRows(st.entries, time.Now()) {
+			if row.key == st.returnKey {
+				st.list.ScrollTo(i, ui.Start)
+				break
+			}
+		}
+		st.returnKey = ""
+		a.invalidate()
+		return
+	}
+	a.recapReturn = nil
 	st := &recapState{
 		list:        ui.ListState{FollowEnd: true},
 		byKey:       map[string]*recapEntry{},
@@ -339,7 +357,7 @@ func (a *App) loadRecapPage() {
 		}
 		wg.Wait()
 		a.onMain(func() {
-			if a.recap != st || st.gen != gen {
+			if (a.recap != st && a.recapReturn != st) || st.gen != gen {
 				return
 			}
 			st.loading = false
@@ -358,11 +376,13 @@ func (a *App) loadRecapPage() {
 				st.err = "读取时间轴失败"
 				st.exhausted = true
 			}
-			a.recapAdd(got)
+			st.addEntries(got)
 			if a.win != nil {
 				a.win.Invalidate()
 			}
-			a.recapContinue()
+			if a.recap == st {
+				a.recapContinue()
+			}
 		})
 	}()
 }
@@ -461,11 +481,10 @@ func recapEntryKey(session string, v turnview.TurnView) string {
 	return session + "\x00" + turn
 }
 
-// recapAdd merges a page's entries into the timeline in time order. A page
+// addEntries merges a page's entries into the timeline in time order. A page
 // can bring turns older than ones already read, since a long session may hold
 // old messages while a newer session was read first.
-func (a *App) recapAdd(entries []*recapEntry) {
-	st := a.recap
+func (st *recapState) addEntries(entries []*recapEntry) {
 	if st == nil || len(entries) == 0 {
 		return
 	}
@@ -1304,7 +1323,7 @@ func (a *App) loadRecapTurn(e *recapEntry) {
 			}
 		}
 		a.onMain(func() {
-			if a.recap != st {
+			if a.recap != st && a.recapReturn != st {
 				return
 			}
 			st.loadingTurn[e.key] = false
@@ -1342,8 +1361,18 @@ func recapTurnTexts(agent string, turn *model.Turn) (input, output string) {
 	return strings.Join(in, "\n\n"), strings.Join(out, "\n\n")
 }
 
+func (a *App) canReturnToRecap() bool {
+	st := a.recapReturn
+	return st != nil && st.byKey[st.returnKey] != nil && st.byKey[st.returnKey].session.Key == a.selected
+}
+
 // enterRecapEntry opens the session the entry belongs to, at that turn.
 func (a *App) enterRecapEntry(e *recapEntry) {
+	if st := a.recap; st != nil {
+		st.enter, st.returnKey = nil, e.key
+		st.jumpPending = false
+		a.recapReturn = st
+	}
 	a.assistant = nil
 	a.recap = nil
 	a.completions.target = source.TurnCompletion{Session: e.session.Key, TurnID: e.turnID}

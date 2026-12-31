@@ -199,22 +199,22 @@ func (a *App) settingsQuotaOverview(c *ui.Context) {
 					options = append(options, pickOption{label: m.Name, value: m.Name, checked: s.quotaMachine == m.Name})
 				}
 			}
-			if len(options) > 1 {
-				a.pickChip(c, "quota-machine", machine, "选择额度归属机器",
-					pickSpec{sections: []pickSection{{options: options}}}, func(id string) {
+			if len(options) > 1 || s.quotaMachine != "" {
+				a.pickChip(c, "quota-machine", machine, "选择额度归属机器 · "+machine,
+					pickSpec{min: 180, max: 420, triggerMax: 260, compact: true, sections: []pickSection{{options: options}}}, func(id string) {
 						s.quotaMachine = id
 					})
 			} else {
 				ui.Text(c, machine).FontSize(11).TextColor(t.TextMuted)
 			}
-			if !quotas.lastSuccess.IsZero() {
-				ui.Text(c, "上次成功刷新 "+quotaRefreshTime(quotas.lastSuccess)).MinWidth(0).Shrink(1).FontSize(11).
-					TextColor(t.TextMuted).SingleLine()
-			}
+
 			if ui.Button(c, "刷新额度").Disabled(quotas.loading).Clicked() {
 				a.loadSettingsQuotas(s.quotaMachine)
 			}
 		})
+		if !quotas.lastSuccess.IsZero() {
+			ui.Text(c, "上次成功刷新 "+quotaRefreshTime(quotas.lastSuccess)).FontSize(11).TextColor(t.TextMuted)
+		}
 		switch {
 		case quotas.loading:
 			ui.Text(c, "正在刷新额度…").FontSize(11).TextColor(t.TextMuted)
