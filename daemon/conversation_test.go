@@ -63,6 +63,44 @@ func TestPublishedSummaryShowsFullLatestReplyWhileReconciliationIsBusy(t *testin
 	}
 }
 
+func TestPublishedSummaryIncludesOlderRepliesOnRequest(t *testing.T) {
+	machine := newMachine(t, nil, "test")
+	service := newConversations(machine.d.sessions, machine.d.db)
+	ctx := t.Context()
+	ref := store.Ref{Engine: "codex", NativeID: "historic-replies"}
+	id := "codex:" + ref.NativeID
+	reply := strings.Repeat("文", 3730) + "尾"
+	now := time.Now().UTC()
+	events := []local.ConversationEvent{
+		{Sources: []string{"u1"}, Event: engine.Event{Type: engine.TypeUser, Text: "question", TurnID: "first", Time: now}},
+		{Sources: []string{"a1"}, Event: engine.Event{Type: engine.TypeAssistant, Text: reply, TurnID: "first", Time: now.Add(time.Second)}},
+		{Sources: []string{"u2"}, Event: engine.Event{Type: engine.TypeUser, Text: "next", TurnID: "next", Time: now.Add(2 * time.Second)}},
+		{Sources: []string{"a2"}, Event: engine.Event{Type: engine.TypeAssistant, Text: "done", TurnID: "next", Time: now.Add(3 * time.Second)}},
+	}
+	if _, err := machine.d.db.PublishConversation(ctx, id, ref, local.CollectedPosition{}, events); err != nil {
+		t.Fatal(err)
+	}
+	for _, full := range []bool{false, true, false, true} {
+		page, err := service.Read(ctx, ConversationRead{ID: id, View: session.ViewSummary, Published: true, IncludeReplies: full})
+		if err != nil || len(page.Turns) != 2 || len(page.Events) != 0 {
+			t.Fatalf("summary: %v, %d turns", err, len(page.Turns))
+		}
+		row := page.Turns[0]
+		if row.ReplyTruncated == full || (row.Reply == reply) != full || page.Turns[1].Reply != "done" {
+			t.Fatalf("include replies %t returned %d bytes, truncated %t", full, len(row.Reply), row.ReplyTruncated)
+		}
+	}
+	// The earlier page ends at a turn boundary and must also carry the answer.
+	page, err := service.Read(ctx, ConversationRead{ID: id, View: session.ViewSummary, Published: true, Tail: 2})
+	if err != nil || !page.HasEarlier {
+		t.Fatalf("missing earlier cursor: %v", err)
+	}
+	older, err := service.Read(ctx, ConversationRead{ID: id, View: session.ViewSummary, Published: true, IncludeReplies: true, Tail: 2, Before: page.Previous})
+	if err != nil || len(older.Turns) != 1 || older.Turns[0].Reply != reply {
+		t.Fatalf("earlier page: %v, %d turns", err, len(older.Turns))
+	}
+}
+
 func TestConversationMergesAgyNativeAndLiveCommandOutput(t *testing.T) {
 	at := time.Date(2026, 11, 26, 1, 42, 31, 0, time.UTC)
 	const output = "Command exited with code 0.\n\nCommand output:\nhello"

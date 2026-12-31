@@ -397,7 +397,7 @@ func (a *App) recapReadSession(ctx context.Context, page recapPageRead, modelFil
 	var previous recapPageRead
 	loaded := false
 	if summary, ok := a.src.(summarySource); ok {
-		if window, err := summary.ReadSummary(ctx, s.Key, page.before, summaryPage); err == nil {
+		if window, err := summary.ReadSummary(ctx, s.Key, page.before, summaryPage, false); err == nil {
 			views, loaded = window.Turns, true
 			if window.HasEarlier && window.Previous > 0 && (page.before == 0 || window.Previous < page.before) {
 				previous = recapPageRead{session: s, before: window.Previous, through: page.through}

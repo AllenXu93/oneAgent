@@ -20,7 +20,7 @@ type recapPagedSource struct {
 	latest, older source.SummaryWindow
 }
 
-func (s *recapPagedSource) ReadSummary(_ context.Context, _ string, before int64, _ int) (source.SummaryWindow, error) {
+func (s *recapPagedSource) ReadSummary(_ context.Context, _ string, before int64, _ int, _ bool) (source.SummaryWindow, error) {
 	if before == 0 {
 		return s.latest, nil
 	}

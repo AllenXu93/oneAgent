@@ -32,7 +32,7 @@ const (
 // blocks. The window falls back to folding the transcript when a source does
 // not offer it.
 type summarySource interface {
-	ReadSummary(context.Context, string, int64, int) (source.SummaryWindow, error)
+	ReadSummary(context.Context, string, int64, int, bool) (source.SummaryWindow, error)
 	ReadTurn(context.Context, string, string) (*turnview.Turn, error)
 }
 
@@ -93,7 +93,7 @@ func (a *App) startSummary(feed *conversationFeed, src summarySource) {
 		defer a.watching.Done()
 		ctx, cancel := context.WithTimeout(feed.context(), 20*time.Second)
 		defer cancel()
-		page, err := src.ReadSummary(ctx, feed.key, 0, summaryPage)
+		page, err := src.ReadSummary(ctx, feed.key, 0, summaryPage, true)
 		postFrame(win, func() {
 			if a.conversationFeed != feed || feed.summaryGen != gen {
 				return
@@ -149,7 +149,7 @@ func (a *App) loadEarlierSummary(src summarySource, feed *conversationFeed) {
 		defer a.watching.Done()
 		ctx, cancel := context.WithTimeout(feed.context(), 20*time.Second)
 		defer cancel()
-		page, err := src.ReadSummary(ctx, feed.key, before, summaryPage)
+		page, err := src.ReadSummary(ctx, feed.key, before, summaryPage, true)
 		postFrame(win, func() {
 			if a.conversationFeed != feed || feed.summaryGen != gen || !feed.paging || feed.summaryPrev != before {
 				return
@@ -200,12 +200,16 @@ func (feed *conversationFeed) setSummaries(rows []turnview.TurnView) {
 	}
 }
 
-// Visible reports the last committed layout. Wait for the new row indices
-// after a session change or prepend, and never use the list's overscan as
-// a request queue. A completed read repaints and picks up the next visible row.
+// Visible reports the last layout. A live tail may replace the detail on every
+// frame. Match the visible row by key, waiting only for rows that moved (e.g.
+// on prepend), rather than waiting for the entire detail to stop changing.
 func (a *App) loadVisibleReplies(turns []*model.Turn) {
 	feed := a.conversationFeed
 	if feed == nil || !feed.summaryMode || feed.key != a.selected || a.chatOwner != feed.key || len(feed.replyPreviews) == 0 {
+		return
+	}
+	previous := a.completions.rendered
+	if previous == nil || previous.Session.Key != feed.key {
 		return
 	}
 	first, last := a.chat.Visible()
@@ -214,6 +218,9 @@ func (a *App) loadVisibleReplies(turns []*model.Turn) {
 			return
 		}
 		t := turns[i]
+		if previous != a.detail && (i >= len(previous.Turns) || previous.Turns[i].Key != t.Key) {
+			continue
+		}
 		if t.Summary && feed.replyPreviews[t.Key] != nil && !feed.loadingTurns[t.Key] && feed.turnErrors[t.Key] == "" {
 			a.loadSummaryTurn(feed.key, t)
 		}
@@ -400,7 +407,7 @@ func (a *App) sweepSummaryCost(feed *conversationFeed, src summarySource, before
 		pages := 0
 		done := false
 		for before != 0 && pages < summarySweepPages && ctx.Err() == nil {
-			page, err := src.ReadSummary(ctx, feed.key, before, summaryPage)
+			page, err := src.ReadSummary(ctx, feed.key, before, summaryPage, false)
 			if err != nil {
 				break
 			}

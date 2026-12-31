@@ -29,9 +29,9 @@ type SummaryWindow struct {
 // ReadSummary reads one page of folded turns ending at the transcript's tail,
 // or before the given cursor. The page is bounded by the source, and the
 // cursor it returns reads the page before it.
-func (s *Sessions) ReadSummary(ctx context.Context, key string, before int64, tail int) (SummaryWindow, error) {
+func (s *Sessions) ReadSummary(ctx context.Context, key string, before int64, tail int, includeReplies bool) (SummaryWindow, error) {
 	t, err := s.conversations.Read(ctx, daemonapi.ConversationRead{
-		ID: key, Before: before, Tail: tail, View: session.ViewSummary, Published: true,
+		ID: key, Before: before, Tail: tail, View: session.ViewSummary, Published: true, IncludeReplies: includeReplies,
 	})
 	if err == nil && t.Turns == nil && len(t.Events) > 0 {
 		err = errSummaryUnsupported
@@ -49,7 +49,7 @@ func (s *Sessions) ReadSummary(ctx context.Context, key string, before int64, ta
 // row loaded from an older page can be opened without reading that page again.
 func (s *Sessions) ReadTurn(ctx context.Context, key, turnKey string) (*turnview.Turn, error) {
 	t, err := s.conversations.Read(ctx, daemonapi.ConversationRead{
-		ID: key, View: session.ViewTurn, TurnKey: turnKey,
+		ID: key, View: session.ViewTurn, TurnKey: turnKey, Published: true,
 	})
 	if err == nil && t.Turn == nil && len(t.Events) > 0 {
 		err = errSummaryUnsupported
