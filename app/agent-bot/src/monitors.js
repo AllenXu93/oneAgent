@@ -12,7 +12,7 @@ export class Monitors {
     let timer
     try {
       return await Promise.race([
-        this.scan(...args),
+        this.e.api?.inThread ? this.e.api.inThread(args[0], () => this.scan(...args)) : this.scan(...args),
         new Promise((_, reject) => {
           timer = setTimeout(() => reject(Error('监听超时')), this.timeoutMs)
         }),

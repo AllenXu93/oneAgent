@@ -17,8 +17,9 @@ type TurnCompletion = store.TurnCompletion
 type TurnCompletionPage = store.TurnCompletionPage
 
 type completionRequest struct {
-	After int64 `json:"after"`
-	Limit int   `json:"limit"`
+	Canonical bool  `json:"canonical,omitempty"`
+	After     int64 `json:"after"`
+	Limit     int   `json:"limit"`
 }
 
 func (f *Fleet) collectCompletions(ctx context.Context) error {
@@ -140,6 +141,9 @@ func (f *Fleet) turnCompletions(ctx context.Context, p completionRequest) (TurnC
 	}
 	f.remoteCfgMu.RLock()
 	defer f.remoteCfgMu.RUnlock()
+	if p.Canonical {
+		return f.db.AssistantCompletions(ctx, p.After, p.Limit, f.completionSource())
+	}
 	return f.db.TurnCompletions(ctx, p.After, p.Limit, f.completionSource())
 }
 

@@ -950,12 +950,17 @@ test('assistant templates keep drafts local, then submit only the chosen role', 
     'expo-router': { useFocusEffect(fn) { focus = fn } },
     'react-native-safe-area-context': { SafeAreaView: web.View },
     '@/components/ResultMedia': {}, '@/lib/completions': {}, '@/lib/assistantPresentation': {},
-    '@/lib/completionDevice': {}, '@/lib/assistantAlerts': {}, './Sheet': {},
+    '@/lib/completionDevice': {notificationScope: () => 'alice'}, '@/lib/assistantAlerts': {},
+    '@/lib/storage': { readSecret: async () => 'host-mini', writeSecret: async () => {} },
+    './Sheet': {Sheet: () => null, SheetSection: () => null, MenuRow: () => null},
     './AssistantAvatar': { AvatarPicker: () => null, randomAvatar: () => 17 },
     '../../../shared/assistantprompts/templates.json': catalog,
     '@/lib/api': { api: { async assistant(_gateway, _token, req) {
       requests.push(req)
-      return { enabled: true, threads: [], messages: [] }
+      const host = {id:'host-mini',machine:'Mini',ready:true,model:'k3'}
+      if (req.op === 'hosts') return { hosts: [host] }
+      if (req.op === 'directories') return { host, directory: { path: '/projects', parent:'', entries:[] } }
+      return { host, enabled: true, threads: [], messages: [] }
     } } },
   })
   function render() {
@@ -965,7 +970,7 @@ test('assistant templates keep drafts local, then submit only the chosen role', 
   }
   render()
   const stop = focus()
-  await Promise.resolve()
+  await new Promise(resolve => setImmediate(resolve))
   stop()
   render()
   actions.get('创建助理')()
@@ -984,7 +989,12 @@ test('assistant templates keep drafts local, then submit only the chosen role', 
   render()
   assert.equal(name.value, '小助手')
   assert.equal(prompt.value, '仅关注发布')
-  assert.deepEqual(requests.map(r => r.op), ['list'])
+  assert.deepEqual(requests.map(r => r.op), ['hosts','list'])
+  actions.get('浏览目录')()
+  await new Promise(resolve => setImmediate(resolve))
+  render()
+  actions.get('使用此目录')()
+  render()
   actions.get('创建')()
-  assert.deepEqual(requests[1], { op: 'create', text: '小助手', avatar: 17, id: 'create-1', profile: { file: 'agent.md', body: '仅关注发布' } })
+  assert.deepEqual(requests[3], { op: 'create', host_id:'host-mini', cwd:'/projects', text: '小助手', avatar: 17, id: 'create-1', profile: { file: 'agent.md', body: '仅关注发布' } })
 })

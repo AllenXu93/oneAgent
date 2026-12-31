@@ -14,4 +14,5 @@ for arch in arm64 amd64; do
     dest="$resources/darwin-$arch/bin"
     mkdir -p "$dest"
     mv -f "$stage/$arch" "$dest/oneagent"
+    sh app/desktop/bundle-assistant.sh darwin "$arch" "$PWD/$resources/darwin-$arch"
 done

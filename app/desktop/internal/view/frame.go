@@ -151,10 +151,10 @@ func (a *App) View(c *ui.Context) {
 
 // headerShown says the main pane supplies its own drag strip.
 func (a *App) headerShown() bool {
-	if a.settings != nil || a.newChat != nil || a.assistant != nil {
+	if a.settings != nil || a.newChat != nil {
 		return false
 	}
-	return a.board != nil || a.recap != nil || (a.detail != nil && !a.isReadingPaper() &&
+	return a.board != nil || a.assistant != nil || a.recap != nil || (a.detail != nil && !a.isReadingPaper() &&
 		a.reviews.overview.NativeID == "")
 }
 

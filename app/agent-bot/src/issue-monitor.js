@@ -65,7 +65,8 @@ export async function issues(thread, prev, repo = '', now = Date.now(), get = aw
 }
 
 async function awaitReader(thread) {
-  const grant = JSON.parse(await readFile(join(homedir(), '.config/agent-bot/issue-watch.json'), 'utf8'))
+  const home = process.env.BOT_DAEMON_SOCKET && process.env.BOT_ISSUE_HOME || homedir()
+  const grant = JSON.parse(await readFile(join(home, '.config/agent-bot/issue-watch.json'), 'utf8'))
   check(
     thread === grant.thread &&
       ['/usr/local/bin/gh', '/opt/homebrew/bin/gh', '/usr/bin/gh'].includes(grant.cli),
@@ -88,7 +89,7 @@ async function awaitReader(thread) {
       {
         timeout: 20000,
         maxBuffer: 8 * 1024 * 1024,
-        env: { HOME: homedir(), PATH: '/usr/bin:/bin', GH_PROMPT_DISABLED: '1', GH_NO_UPDATE_NOTIFIER: '1' },
+        env: { HOME: home, PATH: '/usr/bin:/bin', GH_PROMPT_DISABLED: '1', GH_NO_UPDATE_NOTIFIER: '1' },
       },
     )
     return JSON.parse(stdout)

@@ -23,6 +23,7 @@ CREATE TABLE IF NOT EXISTS notification_devices (
 	preview_titles boolean NOT NULL, cursor bigint NOT NULL,
 	PRIMARY KEY(owner,device_id)
 );
+ALTER TABLE notification_devices ADD COLUMN IF NOT EXISTS assistant_hosts jsonb NOT NULL DEFAULT '{}';
 ALTER TABLE notification_devices ADD COLUMN IF NOT EXISTS assistant_scope text NOT NULL DEFAULT '';
 ALTER TABLE notification_devices ADD COLUMN IF NOT EXISTS assistant_cursor bigint NOT NULL DEFAULT 0;
 `

@@ -347,11 +347,13 @@ export class Observer {
       .all()
     const byRef = new Map()
     for (const w of watches) {
-      if (!byRef.has(w.ref)) byRef.set(w.ref, [])
-      byRef.get(w.ref).push(w)
+      const key = this.api.inThread ? JSON.stringify([w.thread, w.ref]) : w.ref
+      if (!byRef.has(key)) byRef.set(key, [])
+      byRef.get(key).push(w)
     }
     const failed = new Set()
-    await parallel([...byRef], async ([ref, group]) => {
+    const observeGroup = async group => {
+      const ref = group[0].ref
       let row
       try {
         row = await this.api.session(ref)
@@ -380,7 +382,9 @@ export class Observer {
         for (const w of group) failed.add(w.id)
       }
       await this.progress(ref, row, group)
-    })
+    }
+    await parallel([...byRef.values()], group => this.api.inThread
+      ? this.api.inThread(group[0].thread, () => observeGroup(group)) : observeGroup(group))
     return failed
   }
   watches(thread) {

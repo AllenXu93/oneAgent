@@ -401,12 +401,17 @@ export interface AssistantSettings {
 
 type AssistantProfile = {file: 'agent.md' | 'memory.md'; body: string; version: string}
 
+export type AssistantHost = { id: string; machine: string; ready?: boolean; model?: string }
+export type AssistantDirectory = { path: string; parent: string; entries: string[]; next?: string }
 export interface AssistantRequest {
+  host_id?: string
+  cwd?: string
+  cursor?: string
   profile?: Partial<AssistantProfile>
   scope?: string
   avatar?: number
   after?: number
-  op: 'notifications' | 'list' | 'open' | 'create' | 'send' | 'rename' | 'archive' | 'restore' | 'settings' | 'save' | 'profile' | 'save_profile'
+  op: 'hosts' | 'directories' | 'notifications' | 'list' | 'open' | 'create' | 'send' | 'rename' | 'archive' | 'restore' | 'settings' | 'save' | 'profile' | 'save_profile'
   thread_id?: string
   id?: string
   before?: number
@@ -426,6 +431,10 @@ export interface AssistantOverviewItem {
 }
 
 export interface AssistantSnapshot {
+  hosts?: AssistantHost[]
+  host?: AssistantHost
+  directory?: AssistantDirectory
+  legacy?: boolean
   alerts?: { scope: string; next: number; items: { id: number; thread: string; kind: string; title: string }[] }
   profile?: AssistantProfile
   overview?: Record<'tasks' | 'todos' | 'watches' | 'alarms', AssistantOverviewGroup> & { runs?: AssistantOverviewGroup; memories?: AssistantOverviewGroup }
@@ -433,7 +442,7 @@ export interface AssistantSnapshot {
   name: string
   settings?: AssistantSettings
   threads: {
-    id: string; avatar?: number; title: string; updated: number; archived: boolean; pending: boolean
+    id: string; cwd?: string; all_sessions?: boolean; avatar?: number; title: string; updated: number; archived: boolean; pending: boolean
     active_runs?: number; waiting_runs?: number
     preview?: string; attention?: number; todo_count?: number; watch_count?: number; next_alarm?: number
   }[]
@@ -452,7 +461,7 @@ export interface AssistantSnapshot {
 
 export const api = {
   assistant(gateway: string, token: string, input: AssistantRequest) {
-    return request<AssistantSnapshot>(gateway, token, '/v1/assistant',
+    return request<AssistantSnapshot>(gateway, token, input.host_id || input.op === 'hosts' ? '/v1/assistant/hosts' : '/v1/assistant',
       { method: 'POST', body: JSON.stringify(input), redirect: 'error' }, 10_000)
   },
 

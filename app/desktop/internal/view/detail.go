@@ -31,6 +31,10 @@ func paneHeader(c *ui.Context) ui.Element {
 	return ui.Column(c).FillWidth().Padding(12, 12, 10, paneHeaderLeft).Gap(8).DragWindow()
 }
 
+func paneHeaderRow(c *ui.Context) ui.Element {
+	return ui.Row(c).FillWidth().MinHeight(26).Gap(8).AlignItems(ui.Center)
+}
+
 func paneTitle(c *ui.Context, title string) ui.Element {
 	return ui.Text(c, title).Role(ui.RoleHeading).Level(1).FontSize(15).FontWeight(600).
 		LetterSpacing(-0.2).SingleLine().Shrink(1).MinWidth(0)
@@ -51,7 +55,7 @@ func (a *App) header(c *ui.Context) {
 	// The header is the window's drag strip too, so it can sit at the very
 	// top of the pane with no title band above it.
 	paneHeader(c).Children(func() {
-		row := ui.Row(c).MinHeight(26).Gap(8).AlignItems(ui.Center)
+		row := paneHeaderRow(c)
 		// With the toolbar auto-hidden the icons appear under the pointer;
 		// an open ··· menu keeps them on screen so its anchor stays put.
 		controls := func(bar ui.Element) {
@@ -665,6 +669,13 @@ func (a *App) conversationFreeGutter(c *ui.Context, side float32) float32 {
 	return side
 }
 
+func conversationTopPadding(floatingToolbox bool) float32 {
+	if floatingToolbox {
+		return 43
+	}
+	return 18
+}
+
 func (a *App) conversationList(c *ui.Context, feedKey string, count int, key func(int) any, isQueued func(int) bool, row func(int)) {
 	a.chat.Key = key
 	a.chat.FollowAnimation = &ui.Smooth
@@ -677,10 +688,7 @@ func (a *App) conversationList(c *ui.Context, feedKey string, count int, key fun
 	}
 
 	floating := !a.display.Appearance.ToolboxCollapsed && a.detail != nil && feedKey == a.detail.Session.Key && !a.isReadingPaper() && a.reviews.overview.NativeID == ""
-	top := float32(18)
-	if floating {
-		top = 43
-	}
+	top := conversationTopPadding(floating)
 	transcript := ui.Column(c).Grow(1)
 	if a.theme == paperPalette {
 		colors := a.colors(c)

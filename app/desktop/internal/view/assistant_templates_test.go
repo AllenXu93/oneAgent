@@ -29,6 +29,7 @@ func TestAssistantPromptTemplates(t *testing.T) {
 	tt.Frame()
 	clickAccess(t, tt, "创建助理")
 	st := app.assistant
+	before := len(src.requests)
 	avatar := st.avatar
 	if st.template != 0 || st.templates[0].Body != "" {
 		t.Fatal("unexpected default")
@@ -48,7 +49,7 @@ func TestAssistantPromptTemplates(t *testing.T) {
 	if st.newName != "我的助理" || st.avatar != avatar || !strings.Contains(st.templates[st.template].Body, "每天只报一次") {
 		t.Fatal("lost draft")
 	}
-	if len(src.requests) != 1 {
+	if len(src.requests) != before {
 		t.Fatal("preview sent requests")
 	}
 	if err := tt.Click("创建"); err != nil {
@@ -56,10 +57,10 @@ func TestAssistantPromptTemplates(t *testing.T) {
 	}
 	app.watching.Wait()
 	tt.Frame()
-	if len(src.requests) != 2 {
+	if len(src.requests) != before+1 {
 		t.Fatal("unexpected requests", len(src.requests))
 	}
-	req := src.requests[1]
+	req := src.requests[before]
 	if req.Op != "create" || req.Text != "我的助理" || req.Avatar != avatar || req.Profile == nil || req.Profile.File != "agent.md" || req.Profile.Body != draft.Body {
 		t.Fatal("invalid create request")
 	}

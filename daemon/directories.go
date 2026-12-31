@@ -13,15 +13,11 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/AllenXu93/oneAgent/gatewayapi"
 	"golang.org/x/sys/unix"
 )
 
-type directoryPage struct {
-	Path    string   `json:"path"`
-	Parent  string   `json:"parent"`
-	Entries []string `json:"entries"`
-	Next    string   `json:"next,omitempty"`
-}
+type directoryPage = gatewayapi.AssistantDirectory
 
 var errBrowse = errors.New("无法浏览此目录，请确认目录存在且在机器允许的范围内")
 
@@ -90,8 +86,15 @@ func (d *daemon) openBrowseDir(path string) (*os.File, error) {
 }
 
 func (d *daemon) browseDirectories(ctx context.Context, path, after string) (directoryPage, error) {
+	if !d.cfg.Remote.AcceptCommands {
+		return directoryPage{}, errBrowse
+	}
+	return d.directoryPage(ctx, path, after)
+}
+
+func (d *daemon) directoryPage(ctx context.Context, path, after string) (directoryPage, error) {
 	page := directoryPage{Path: path, Entries: []string{}}
-	if !d.cfg.Remote.AcceptCommands || len(path) > 4096 || len(after) > 4096 || !visibleDirectory(path) ||
+	if len(path) > 4096 || len(after) > 4096 || !visibleDirectory(path) ||
 		(path != "" && (!filepath.IsAbs(path) || filepath.Clean(path) != path)) {
 		return page, errBrowse
 	}
@@ -117,27 +120,12 @@ func (d *daemon) browseDirectories(ctx context.Context, path, after string) (dir
 			add(root)
 		}
 	} else {
-		allowed := false
-		for _, root := range roots {
-			if path == root || strings.HasPrefix(path, root+"/") {
-				allowed = true
-				if path != root {
-					page.Parent = filepath.Dir(path)
-				}
-				break
-			}
-		}
-		if !allowed {
-			return page, errBrowse
-		}
-		dir, err := d.openBrowseDir(path)
+		dir, parent, err := d.authorizedDirectory(path, roots)
 		if err != nil {
 			return page, err
 		}
 		defer dir.Close()
-		if d.cfg.Excluded(path) {
-			return page, errBrowse
-		}
+		page.Parent = parent
 		for {
 			if err := ctx.Err(); err != nil {
 				return page, err
@@ -171,4 +159,30 @@ func (d *daemon) browseDirectories(ctx context.Context, path, after string) (dir
 		}
 	}
 	return page, nil
+}
+
+// Check the same policy for listing, binding and every later tool read.
+// Opening the directory is sufficient for validation. Do not enumerate it.
+func (d *daemon) authorizedDirectory(path string, roots []string) (*os.File, string, error) {
+	if len(path) > 4096 || !filepath.IsAbs(path) || path != filepath.Clean(path) || !visibleDirectory(path) || d.cfg.Excluded(path) {
+		return nil, "", errBrowse
+	}
+	for _, root := range roots {
+		if path == root || strings.HasPrefix(path, root+"/") {
+			parent := ""
+			if path != root {
+				parent = filepath.Dir(path)
+			}
+			dir, err := d.openBrowseDir(path)
+			return dir, parent, err
+		}
+	}
+	return nil, "", errBrowse
+}
+func (d *daemon) validateAssistantDirectory(path string) error {
+	dir, _, err := d.authorizedDirectory(path, d.browseRoots())
+	if err == nil {
+		dir.Close()
+	}
+	return err
 }

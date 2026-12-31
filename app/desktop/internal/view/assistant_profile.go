@@ -28,10 +28,11 @@ func (a *App) assistantEditorHeader(c *ui.Context, st *assistantState) {
 		st.profile = nil
 		st.newName = ""
 		st.templates = nil
+		st.directory = nil
 		a.askAssistant(st.refresh())
 		return
 	}
-	if ui.PrimaryButton(c, action).Height(27).Padding(3, 11).FontSize(12).Disabled(st.busy || !memory && strings.TrimSpace(st.newName) == "").Clicked() {
+	if ui.PrimaryButton(c, action).Height(27).Padding(3, 11).FontSize(12).Disabled(st.busy || st.templates != nil && (!st.data.Enabled || st.directory != nil || st.hostID != "" && st.data.Host == nil) || !memory && strings.TrimSpace(st.newName) == "").Clicked() {
 		p := gatewayapi.AssistantProfile{File: "agent.md"}
 		req := gatewayapi.AssistantRequest{Op: "create", Profile: &p}
 		if st.profile != nil {
@@ -57,6 +58,10 @@ func (a *App) assistantEditor(c *ui.Context, st *assistantState) {
 			if st.profile != nil {
 				body = &st.profile.Body
 			} else {
+				a.assistantHosts(c, st, true)
+				if st.hostID != "" {
+					a.assistantWorkspace(c, st)
+				}
 				ui.Text(c, "角色模板").FontSize(13).FontWeight(600)
 				ui.Row(c).FillWidth().Wrap().Gap(4).Children(func() {
 					for i, option := range st.templates {
