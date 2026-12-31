@@ -103,6 +103,12 @@ func Apply(t *Turn, e engine.Event) bool {
 		return true
 
 	case engine.TypeAssistant:
+		if e.Kind == engine.AssistantUpdate || e.Kind == engine.AssistantNoUpdate {
+			if t.Scheduled == nil {
+				t.Scheduled = &ScheduledTask{Name: e.Summary}
+			}
+			t.Scheduled.Quiet = e.Kind == engine.AssistantNoUpdate
+		}
 		if e.StreamID != "" {
 			if b := streamBlock(t, BlockAssistant, e.StreamID); b != nil {
 				b.Text, b.Streaming, b.Time, b.Parts = e.Text, false, e.Time, e.Parts
@@ -160,6 +166,10 @@ func Apply(t *Turn, e engine.Event) bool {
 		return true
 
 	case engine.TypeNotice:
+		if e.Kind == engine.NoticeScheduledTask {
+			t.Scheduled = &ScheduledTask{Name: e.Summary, Prompt: e.Text}
+			return true
+		}
 		if e.Kind == engine.NoticeAttachedFile && len(t.Blocks) > 0 && e.Text != "" {
 			if b := t.Blocks[len(t.Blocks)-1]; b.Kind == BlockUser {
 				if !slices.Contains(b.Files, e.Text) {

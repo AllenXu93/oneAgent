@@ -97,6 +97,14 @@ func Summaries(d *model.Detail, rows []turnview.TurnView, loaded map[string]*mod
 				t = &live
 			}
 		}
+		// A trailing window can begin after the scheduled instructions.
+		if row.Scheduled != nil && (t.Scheduled == nil || t.Scheduled.Prompt == "" && row.Scheduled.Prompt != "") {
+			schedule := *row.Scheduled
+			if t.Scheduled != nil {
+				schedule.Quiet = t.Scheduled.Quiet
+			}
+			t.Scheduled = &schedule
+		}
 		turns = append(turns, t)
 		if !row.Started.IsZero() {
 			// A clipped tail can only report the start of the fragment.

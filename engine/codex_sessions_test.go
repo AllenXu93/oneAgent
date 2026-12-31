@@ -321,3 +321,76 @@ func TestCodexMetadataRefreshReusesUnchangedTitleStores(t *testing.T) {
 		t.Fatalf("missing fallback: %q", files[0].Title)
 	}
 }
+
+func TestCodexScheduledHeartbeat(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("CODEX_HOME", root)
+	dir := filepath.Join(root, "automations", "check")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "automation.toml"), []byte("id = 'check'\ntarget_thread_id = 'thread'\nname = '社区巡检'\nprompt = 'new prompt'\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	const start = `{"type":"event_msg","payload":{"type":"task_started","turn_id":"turn","turn_attribution":{"turn_trigger":"automation_heartbeat_scheduled"}}}`
+	const request = `{"type":"response_item","payload":{"type":"function_call_output","name":"automation_run","namespace":"agent","output":"<heartbeat>\n <automation_id>check</automation_id>\n <current_time_iso>2026-12-31T10:00:02Z</current_time_iso>\n <instructions>\n检查 <PR> & CI\n </instructions>\n</heartbeat>"}}`
+	const answer = `{"type":"response_item","payload":{"type":"message","phase":"final_answer","role":"assistant","content":[{"type":"output_text","text":"<heartbeat>\n <automation_id>check</automation_id>\n <decision>DONT_NOTIFY</decision>\n <message>**CI** a < b & c</message>\n</heartbeat>"}]}}`
+	if !CodexRolloutNeedsReplay([]byte(start), 6) || CodexRolloutNeedsReplay([]byte(start), CodexRolloutVersion) || CodexRolloutNeedsReplay([]byte(answer), 6) {
+		t.Fatal("wrong replay scope")
+	}
+	var files codexSessions
+	meta := SessionMeta{NativeID: "thread"}
+	parse := func(line string) Event {
+		t.Helper()
+		events, _ := files.ParseLine([]byte(line), &meta)
+		if len(events) != 1 {
+			t.Fatalf("events = %+v", events)
+		}
+		return events[0]
+	}
+	for _, input := range []string{request, strings.NewReplacer("automation_run", "automation_update", "agent", "codex_app").Replace(request)} {
+		files.ParseLine([]byte(start), &meta)
+		prompt := parse(input)
+		if prompt.Type != TypeNotice || prompt.Kind != NoticeScheduledTask || prompt.Text != "检查 <PR> & CI" || prompt.Summary != "社区巡检" || prompt.TurnID != "turn" {
+			t.Fatalf("prompt = %+v", prompt)
+		}
+		state, err := json.Marshal(meta)
+		meta = SessionMeta{}
+		if err != nil || json.Unmarshal(state, &meta) != nil {
+			t.Fatal("cannot restore checkpoint")
+		}
+		reply := parse(answer)
+		if reply.Text != "**CI** a < b & c" || reply.Kind != AssistantNoUpdate || reply.Summary != "社区巡检" || reply.NativeMessageID != CodexForkPoint("turn") || reply.TurnID != "turn" {
+			t.Fatalf("reply = %+v", reply)
+		}
+		if e := parse(strings.Replace(answer, "DONT_NOTIFY", "NOTIFY", 1)); e.Kind != AssistantUpdate || e.Text != reply.Text {
+			t.Fatalf("notify = %+v", e)
+		}
+	}
+	files.ParseLine([]byte(`{"type":"event_msg","payload":{"type":"turn_aborted","turn_id":"turn"}}`), &meta)
+	files.ParseLine([]byte(strings.Replace(start, "automation_heartbeat_scheduled", "app_update_resume", 1)), &meta)
+	if e := parse(answer); e.Kind != AssistantNoUpdate {
+		t.Fatalf("missed resumed check: %+v", e)
+	}
+	for _, line := range []string{
+		strings.Replace(answer, "check", "other", 1),
+		strings.Replace(answer, "DONT_NOTIFY", "UNRECOGNIZED", 1),
+		strings.Replace(answer, "</heartbeat>", "</heartbeat> extra", 1),
+		strings.Replace(answer, "final_answer", "commentary", 1),
+		strings.Replace(answer, "assistant", "user", 1),
+	} {
+		if e := parse(line); e.Kind != "" || !strings.HasPrefix(e.Text, "<heartbeat>") {
+			t.Fatalf("lost literal: %+v", e)
+		}
+	}
+	files.ParseLine([]byte(`{"type":"event_msg","payload":{"type":"task_complete","turn_id":"turn"}}`), &meta)
+	if e := parse(answer); e.Kind != "" || !strings.HasPrefix(e.Text, "<heartbeat>") {
+		t.Fatalf("ordinary message = %+v", e)
+	}
+	files.ParseLine([]byte(start), &meta)
+	meta.NativeID = "other"
+	if e := parse(answer); e.Summary != "check" {
+		t.Fatalf("used another thread's name: %+v", e)
+	}
+}
