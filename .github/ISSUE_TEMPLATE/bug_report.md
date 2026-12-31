@@ -12,7 +12,7 @@ For security issues, follow [SECURITY.md](../../security/policy). Do not post se
 A clear and concise description of what the bug is.
 
 **Environment:**
-- oneAgent Version (e.g. `oneagent --version`):
+- oneAgent Version (e.g. `oneagent version`):
 - OS: [e.g. macOS 15.0, Ubuntu 24.04]
 - Go Version (e.g. `go version`):
 - AI Agent Engine & Version: [e.g. Claude Code 0.2.x, OpenAI Codex CLI, Agy, Pi]

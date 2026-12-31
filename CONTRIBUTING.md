@@ -18,3 +18,5 @@ Contribute only code and assets you have permission to publish under the project
 Scan a fresh source export with `gitleaks dir --redact=100` and the intended repository history with `gitleaks git --redact=100 --log-opts="--all --full-history -m"`. Review the actual branches, PR text, screenshots, logs and artifacts that will be visible. Do not mirror a private development repository as a release shortcut.
 
 For a desktop build run `python3 scripts/check-desktop-release.py /path/to/oneAgent.app` and scan the unpacked bundle for secrets. Verify signatures and review third-party license files before distributing. The bundled Node runtime is copied from a checksum-verified upstream archive. Keep its license and the notices produced from esbuild's input list.
+
+When upgrading MyGo, refresh `app/desktop/resources/LICENSE.mygo` from the pinned module. The terminal plugin records the source revision for its bundled native library in `plugins/terminal/mygo-plugin.json`. Use the LICENSE from that Ghostty revision for `app/desktop/resources/LICENSE.ghostty`.

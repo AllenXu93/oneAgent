@@ -10,7 +10,7 @@ def check(root):
     required = ["bin/oneagent", "assistant/src/main.mjs", "assistant/node",
                 "assistant/LICENSE.node", "assistant/THIRD_PARTY_NOTICES.txt", "LICENSE.oneAgent"]
     if app:
-        required.append("engines/LICENSE.lobe-icons")
+        required.extend(["engines/LICENSE.lobe-icons", "LICENSE.mygo", "LICENSE.ghostty"])
     for name in required:
         path = resources / name
         if not path.is_file() or not path.stat().st_size:
