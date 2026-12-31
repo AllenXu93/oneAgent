@@ -33,6 +33,7 @@ func (claudeDriver) Command() string     { return "claude" }
 func (claudeDriver) Capabilities() Capabilities {
 	return Capabilities{
 		Steer:        SteerNative,
+		SteerImages:  true,
 		Fork:         true,
 		ForkAt:       true,
 		SystemPrompt: true,

@@ -308,6 +308,8 @@ type Result struct {
 type Turn struct {
 	ReplyAction func(string, ActionReply) error
 	Steer       func(context.Context, string) error
+	// SteerImages delivers the complete message, including ordered image paths.
+	SteerImages func(context.Context, string, []string) error
 	// SteerWithID lets the caller correlate a steer with the engine's transcript.
 	// Steer is used when the engine does not accept a client message ID.
 	SteerWithID func(context.Context, string, string) error
@@ -461,6 +463,7 @@ const (
 // Capabilities declares what a driver can do.
 type Capabilities struct {
 	Steer        SteerMode `json:"steer"`
+	SteerImages  bool      `json:"steer_images,omitempty"`
 	Fork         bool      `json:"fork"`
 	ForkAt       bool      `json:"fork_at"` // a fork can start at a chosen native message
 	SystemPrompt bool      `json:"system_prompt"`

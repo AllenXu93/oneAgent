@@ -227,7 +227,7 @@ func (a *App) settingsConversation(c *ui.Context) {
 	b := &a.display.Behavior
 	preferenceGroup(c, "发送与阅读", func() {
 		queue := !b.PreferSteer
-		preferenceToggle(c, "后续消息默认排队", "关闭后优先加入本轮。按 Ctrl+Enter 可临时切换发送方式，图片等无法中途插入的消息仍会排队。", &queue)
+		preferenceToggle(c, "后续消息默认排队", "关闭后优先加入本轮。按 Ctrl+Enter 可临时切换发送方式，由原 Codex 窗口控制的轮次只能排队。", &queue)
 		b.PreferSteer = !queue
 		ui.Divider(c)
 		follow := !b.KeepPosition

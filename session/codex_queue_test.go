@@ -133,6 +133,21 @@ func TestCodexNativeQueueOnWriterConflict(t *testing.T) {
 					t.Fatalf("external running turn = %+v, %v", turn, err)
 				}
 				if action == "recover" {
+					waiting, err := h.manager.Send(ctx, SendParams{ID: started.ID, QueueOnly: true, Turn: TurnSpec{Prompt: "wait", Images: []string{img}}})
+					if err != nil || waiting.Mode != "queued" {
+						t.Fatalf("queue: %+v %v", waiting, err)
+					}
+					items, err := h.manager.Queued(started.ID)
+					if err != nil || len(items) != 1 || items[0].Steerable || !items[0].ExternalWriter || !items[0].HasImages {
+						t.Fatalf("external queue: %+v %v", items, err)
+					}
+					got, err := h.manager.Steer(ctx, started.ID, waiting.TurnID)
+					if err != nil || got.Mode != "queued" || got.TurnID != waiting.TurnID || strings.Contains(h.calls(), "turn/steer ") {
+						t.Fatalf("external steer: %+v %v", got, err)
+					}
+					if err := h.manager.RemoveQueued(ctx, started.ID, waiting.TurnID); err != nil {
+						t.Fatal(err)
+					}
 					deadline := time.Now().Add(2 * time.Second)
 					for {
 						var thinking, toolResult bool
@@ -326,5 +341,56 @@ func TestCodexWaitsForWriterWithExplicitServiceTier(t *testing.T) {
 	if calls := h.calls(); !strings.Contains(calls, "turn/start thread=thr-1 effort= tier=priority") ||
 		strings.Contains(calls, "thread/queue/add thread=") {
 		t.Fatalf("expected the requested tier on turn/start after resume: %s", calls)
+	}
+}
+
+func TestCodexSteerImages(t *testing.T) {
+	h := newHarness(t)
+	request := filepath.Join(h.dir, "steer.json")
+	t.Setenv("FAKE_CODEX_STEER_REQUEST", request)
+	ctx := context.Background()
+	started := h.runEngine("codex", testBinary(t), nil, "hang")
+	t.Cleanup(func() { _, _ = h.manager.Stop(ctx, started.ID) })
+	h.waitForText(started.ID, "ready")
+	images := []string{filepath.Join(h.dir, "b.png"), filepath.Join(h.dir, "a.png")}
+	for _, path := range images {
+		if err := os.WriteFile(path, nil, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	sent, err := h.manager.Send(ctx, SendParams{ID: started.ID, QueueOnly: true, Turn: TurnSpec{Prompt: "look", Images: images}})
+	if err != nil || sent.Mode != "queued" {
+		t.Fatalf("queue: %+v %v", sent, err)
+	}
+	items, err := h.manager.Queued(started.ID)
+	if err != nil || len(items) != 1 || !items[0].Steerable || !items[0].HasImages || items[0].SeparateTurn {
+		t.Fatalf("queue: %+v %v", items, err)
+	}
+	result, err := h.manager.Steer(ctx, started.ID, sent.TurnID)
+	if err != nil || result.Mode != "steered" || result.TurnID != started.TurnID {
+		t.Fatalf("steer: %+v %v", result, err)
+	}
+	h.waitFor(started.ID, StatusCompleted)
+	data, err := os.ReadFile(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rpc struct {
+		Params struct {
+			ExpectedTurnID, ThreadID, ClientUserMessageID string
+			Input                                         []struct{ Type, Text, Path string }
+		}
+	}
+	if err := json.Unmarshal(data, &rpc); err != nil {
+		t.Fatal(err)
+	}
+	p := rpc.Params
+	if p.ExpectedTurnID != "turn-1" || p.ThreadID != "thr-1" || p.ClientUserMessageID == "" ||
+		len(p.Input) != 3 || p.Input[0].Text != "look" || p.Input[1].Type != "localImage" || p.Input[1].Path != images[0] ||
+		p.Input[2].Type != "localImage" || p.Input[2].Path != images[1] {
+		t.Fatalf("wrong steer payload: %+v", p)
+	}
+	if got := h.texts(started.ID); len(got) != 4 || got[2] != engine.MessageWithImages("look", images) || got[3] != "steered look" {
+		t.Fatalf("unexpected transcript: %v", got)
 	}
 }

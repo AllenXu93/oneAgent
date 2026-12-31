@@ -200,7 +200,7 @@ func (w *worker) runTurn(ctx context.Context, session Session, active ActiveTurn
 		})
 		defer timer.Stop()
 	}
-	if req.Adopt == nil && !compact && !active.WaitingForWriter && active.CodexQueue == nil && !w.takeLogged(active.Prompt) {
+	if req.Adopt == nil && !compact && !active.WaitingForWriter && active.CodexQueue == nil {
 		event := engine.Event{Type: engine.TypeUser, Text: engine.MessageWithImages(active.Prompt, active.Images)}
 		if session.Engine == "codex" && canUseCodexQueue(req) {
 			event.ClientMessageID = engine.CodexClientMessageID(active.ID)
@@ -268,6 +268,8 @@ func (w *worker) runTurn(ctx context.Context, session Session, active ActiveTurn
 			result = <-turn.Done
 		}
 	}
+	// Finish committing any in-flight steer before publishing this turn's result.
+	w.queueSteer.Lock()
 	w.mu.Lock()
 	cancelled := w.cancelled == active.ID
 	timedOut := w.timedOut == active.ID
@@ -286,6 +288,7 @@ func (w *worker) runTurn(ctx context.Context, session Session, active ActiveTurn
 		w.lastErr = nil
 	}
 	w.mu.Unlock()
+	w.queueSteer.Unlock()
 	// A finalizer keeps the turn pending with its CLI alive. When the CLI could not be
 	// kept, the record says expired so the host can still compact it as a new turn.
 	status, kind := turnStatus(active, result, cancelled, timedOut, stopping)

@@ -11,25 +11,6 @@ import (
 	"github.com/AllenXu93/oneAgent/engine"
 )
 
-func (w *worker) takeLogged(text string) bool {
-	w.logMu.Lock()
-	defer w.logMu.Unlock()
-	if w.logged[text] == 0 {
-		return false
-	}
-	w.logged[text]--
-	return true
-}
-
-func (w *worker) markLogged(text string) {
-	w.logMu.Lock()
-	defer w.logMu.Unlock()
-	if w.logged == nil {
-		w.logged = map[string]int{}
-	}
-	w.logged[text]++
-}
-
 func (w *worker) save(what string, change func(*Session)) {
 	_, err := update(w.root, w.id, func(s *Session) error {
 		change(s)
@@ -63,6 +44,10 @@ func (w *worker) parsedEvent(event engine.Event) {
 		return
 	}
 	event.Seq = w.seq
+	if w.pendingSteer != nil {
+		w.pendingSteer = append(w.pendingSteer, event)
+		return
+	}
 	w.writeLocked(event)
 }
 

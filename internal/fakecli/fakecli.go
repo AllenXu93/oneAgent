@@ -302,6 +302,9 @@ func Codex() {
 				complete()
 			}
 		case "turn/steer":
+			if path := os.Getenv("FAKE_CODEX_STEER_REQUEST"); path != "" {
+				_ = os.WriteFile(path, scanner.Bytes(), 0600)
+			}
 			// The first refusal mimics a turn that moved on; the next steer ends the turn.
 			if refuseSteer == 1 {
 				refuseSteer = 2
