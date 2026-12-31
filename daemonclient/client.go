@@ -396,6 +396,13 @@ func (c *ConversationClient) Send(ctx context.Context, p daemonapi.FleetSend) (d
 	return out, err
 }
 
+// PromptSuggestion waits for the draft offered by this turn's live worker.
+func (c *ConversationClient) PromptSuggestion(ctx context.Context, key, turnID string) (string, error) {
+	var text string
+	err := c.post(ctx, "/fleet/prompt-suggestion", map[string]string{"key": key, "turn_id": turnID}, &text)
+	return text, err
+}
+
 // Queued lists messages waiting behind a conversation's running turn.
 func (c *ConversationClient) Queued(ctx context.Context, key string) ([]store.QueuedMessage, error) {
 	var out []store.QueuedMessage

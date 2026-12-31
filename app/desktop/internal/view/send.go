@@ -98,6 +98,8 @@ func (a *App) sendDraft(text string, steer bool, annotation *draftQuote) bool {
 	prompt := engine.EncodePrompt(s.Engine, composeMessage(quotes, text), images, files)
 
 	req := source.SendRequest{
+		PromptSuggestions: annotation == nil && a.wantSuggestion(s, text),
+
 		Key:    key,
 		Text:   prompt,
 		Images: images,
@@ -125,6 +127,7 @@ func (a *App) sendDraft(text string, steer bool, annotation *draftQuote) bool {
 		// the user retries the same prompt after a missed response.
 		logical := req
 		logical.Queue = false
+		logical.PromptSuggestions = false
 		previous := pending.id
 		req.RequestID = pending.request(logical, images)
 		if req.RequestID != previous {
@@ -148,6 +151,7 @@ func (a *App) sendDraft(text string, steer bool, annotation *draftQuote) bool {
 }
 
 func (a *App) dispatchMessage(s model.Session, msg outgoingMessage, annotation *draftQuote, retry bool) {
+	a.dismissSuggestion()
 	req := msg.req
 	key := req.Key
 	draftKey := a.composerDraftKey()
@@ -413,6 +417,9 @@ func (a *App) dispatchMessage(s model.Session, msg outgoingMessage, annotation *
 			}
 			if a.selected == result.Key {
 				a.receipt = receipt
+				if req.PromptSuggestions {
+					a.followSuggestion(result.Key, result.TurnID)
+				}
 				if req.Model != "" {
 					a.sessionModel = req.Model
 				}
@@ -830,6 +837,9 @@ func (a *App) steerPending(p pendingSend) bool {
 			case result.Mode == "steered":
 				a.receipt = "已加入本轮"
 				a.removePending(p.TurnID)
+				if s, ok := a.session(p.Key); ok && a.wantSuggestion(s, p.Text) {
+					a.followSuggestion(p.Key, result.TurnID)
+				}
 				// The queue row goes at once, but the transcript only gains
 				// the message on the next poll, inside the running turn.
 				// Keep it on screen until it lands, so steering does not look

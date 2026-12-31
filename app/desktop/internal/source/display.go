@@ -19,9 +19,10 @@ type ChatAppearance struct {
 }
 
 type ChatBehavior struct {
-	PreferSteer    bool
-	KeepPosition   bool
-	DisableHistory bool
+	PromptSuggestions bool
+	PreferSteer       bool
+	KeepPosition      bool
+	DisableHistory    bool
 }
 
 type WorkspaceDisplay struct {

@@ -32,6 +32,8 @@ func (claudeDriver) Command() string     { return "claude" }
 
 func (claudeDriver) Capabilities() Capabilities {
 	return Capabilities{
+		PromptSuggestions: true,
+
 		Steer:        SteerNative,
 		SteerImages:  true,
 		Fork:         true,
@@ -378,6 +380,19 @@ func (d claudeDriver) Start(ctx context.Context, req Request, sink Sink) (*Turn,
 	if err != nil {
 		return nil, err
 	}
+	if req.PromptSuggestions {
+		// Older CLIs reject the whole invocation on an unknown option.
+		check, cancel := context.WithTimeout(ctx, 2*time.Second)
+		help := exec.CommandContext(check, req.Bin, "--help")
+		help.Env = req.Env
+		out, err := help.Output()
+		cancel()
+		if req.Hold && err == nil && strings.Contains(string(out), "--prompt-suggestions") {
+			req.ExtraArgs = append(req.ExtraArgs, "--prompt-suggestions", "true")
+		} else {
+			req.PromptSuggestions = false
+		}
+	}
 	return claudeStream(ctx, req, sink, prompt, &claudeParser{resume: req.Resume, deltas: req.Deltas})
 }
 
@@ -529,6 +544,9 @@ func (c *claudeParser) Feed(line []byte) (events []Event, native string) {
 		} `json:"event"`
 	}
 	if json.Unmarshal(line, &msg) != nil {
+		return nil, ""
+	}
+	if msg.Type == "prompt_suggestion" {
 		return nil, ""
 	}
 	native = msg.SessionID

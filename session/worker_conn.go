@@ -33,6 +33,9 @@ func (w *worker) handle(conn net.Conn) {
 		resp = w.compactTurn(req.TurnID)
 	case "release":
 		resp = w.releaseTurn(req.TurnID)
+	case "suggestion":
+		w.followSuggestion(conn, req.TurnID)
+		return
 	case "follow":
 		// The connection stays open: the reply, then one event per line until the
 		// worker or the host closes it.
@@ -183,6 +186,9 @@ func (w *worker) input(req message) reply {
 	if w.closing {
 		w.mu.Unlock()
 		return reply{Retry: true}
+	}
+	if w.stopSuggestion != nil {
+		w.stopSuggestion()
 	}
 	hold := w.held
 	w.mu.Unlock()

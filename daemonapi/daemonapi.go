@@ -125,6 +125,8 @@ type FleetMachine struct {
 // FleetNewSession is the first message of a new conversation. Machine empty
 // or equal to this machine's name starts it locally.
 type FleetNewSession struct {
+	PromptSuggestions bool `json:"prompt_suggestions,omitempty"`
+
 	Interactive bool   `json:"interactive,omitempty"`
 	Engine      string `json:"engine"`
 	Machine     string `json:"machine,omitempty"`
@@ -144,6 +146,8 @@ type FleetNewSession struct {
 
 // FleetSend is one message to an existing conversation.
 type FleetSend struct {
+	PromptSuggestions bool `json:"prompt_suggestions,omitempty"`
+
 	Key         string   `json:"key"`
 	Text        string   `json:"text"`
 	Images      []string `json:"images,omitempty"`

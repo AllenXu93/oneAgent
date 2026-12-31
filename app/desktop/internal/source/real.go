@@ -291,6 +291,8 @@ func (s *Sessions) Follow(ctx context.Context, key string, update func(reset boo
 // another machine.
 func (s *Sessions) Send(ctx context.Context, req SendRequest) (SendResult, error) {
 	result, err := s.conversations.Send(ctx, daemonapi.FleetSend{
+		PromptSuggestions: req.PromptSuggestions,
+
 		Key: req.Key, Text: req.Text, Images: req.Images,
 		Model: req.Model, Effort: req.Effort, ServiceTier: req.ServiceTier, Queue: req.Queue, RequestID: req.RequestID,
 	})
@@ -382,6 +384,15 @@ func (s *Sessions) noteResult(result daemonapi.FleetSendResult) {
 
 func sendResult(result daemonapi.FleetSendResult) SendResult {
 	return SendResult{Key: result.Key, Mode: result.Mode, TurnID: result.TurnID, ManagedID: result.ManagedID}
+}
+
+func (s *Sessions) PromptSuggestion(ctx context.Context, key, turnID string) (string, error) {
+	if client, ok := s.conversations.(interface {
+		PromptSuggestion(context.Context, string, string) (string, error)
+	}); ok {
+		return client.PromptSuggestion(ctx, key, turnID)
+	}
+	return "", nil
 }
 
 func (s *Sessions) Queued(ctx context.Context, key string) ([]store.QueuedMessage, error) {
@@ -537,6 +548,8 @@ func engineInfo(e daemonapi.FleetEngine) EngineInfo {
 // NewSession starts a new managed session with its first message.
 func (s *Sessions) NewSession(ctx context.Context, req NewSessionRequest) (SendResult, error) {
 	result, err := s.conversations.NewSession(ctx, daemonapi.FleetNewSession{
+		PromptSuggestions: req.PromptSuggestions,
+
 		Interactive: req.Interactive,
 		Engine:      req.Engine, Machine: req.Machine, Dir: req.Dir, Workspace: req.Workspace,
 		CreateWorkspace: req.CreateWorkspace, Worktree: req.Worktree,

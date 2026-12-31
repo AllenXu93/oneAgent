@@ -246,6 +246,12 @@ func Codex() {
 			write(map[string]any{"id": req.ID, "result": map[string]any{"userAgent": "fake"}})
 		case "thread/start":
 			write(map[string]any{"id": req.ID, "result": map[string]any{"thread": map[string]any{"id": thread}}})
+		case "thread/sample":
+			if os.Getenv("FAKE_CODEX_HOLD_SAMPLE") == "" {
+				write(map[string]any{"id": req.ID, "result": map[string]any{"sourceTurnId": turn, "text": "检查下一步"}})
+			}
+		case "thread/sample/cancel":
+			write(map[string]any{"id": req.ID, "result": map[string]any{}})
 		case "thread/read":
 			path := "/test/sessions/2026/12/31/rollout.jsonl"
 			if os.Getenv("FAKE_CODEX_ARCHIVED") != "" {

@@ -29,7 +29,9 @@ func (f *Fleet) NewSession(ctx context.Context, req FleetNewSession) (FleetSendR
 	req.Machine = f.cfg.Machine
 	// Complete the readiness check before recording the outcome. A retry can
 	// reuse this receipt even if the first caller timed out while waiting.
-	return f.recordSend(ctx, "", req.RequestID, req, func(ctx context.Context) (FleetSendResult, error) {
+	logical := req
+	logical.PromptSuggestions = false
+	return f.recordSend(ctx, "", req.RequestID, logical, func(ctx context.Context) (FleetSendResult, error) {
 		return f.newSession(ctx, req)
 	})
 }
@@ -70,7 +72,7 @@ func (f *Fleet) newSession(ctx context.Context, req FleetNewSession) (FleetSendR
 			Model:       strings.TrimSpace(req.Model),
 			Effort:      strings.TrimSpace(req.Effort),
 		},
-		Turn: session.TurnSpec{Prompt: text, Images: req.Images, ServiceTier: strings.TrimSpace(req.ServiceTier)},
+		Turn: session.TurnSpec{PromptSuggestions: req.PromptSuggestions, Prompt: text, Images: req.Images, ServiceTier: strings.TrimSpace(req.ServiceTier)},
 	})
 	if err != nil {
 		return FleetSendResult{}, err
@@ -165,7 +167,9 @@ func (f *Fleet) Send(ctx context.Context, req FleetSend) (FleetSendResult, error
 		return FleetSendResult{}, fmt.Errorf("未知 session %s", req.Key)
 	}
 	if r.kind != fleetRemote && req.RequestID != "" {
-		return f.recordSend(ctx, req.Key, req.RequestID, req, func(ctx context.Context) (FleetSendResult, error) {
+		logical := req
+		logical.PromptSuggestions = false
+		return f.recordSend(ctx, req.Key, req.RequestID, logical, func(ctx context.Context) (FleetSendResult, error) {
 			return f.continueSend(ctx, req, r, row, prompt)
 		})
 	}
@@ -180,7 +184,7 @@ func (f *Fleet) continueSend(ctx context.Context, req FleetSend, r fleetRoute, r
 	case fleetManaged:
 		sent, err := f.manager.Send(ctx, session.SendParams{
 			ID:        r.managed,
-			Turn:      session.TurnSpec{Prompt: prompt, Images: req.Images, ServiceTier: strings.TrimSpace(req.ServiceTier)},
+			Turn:      session.TurnSpec{PromptSuggestions: req.PromptSuggestions && row.Parent == "", Prompt: prompt, Images: req.Images, ServiceTier: strings.TrimSpace(req.ServiceTier)},
 			Change:    changeOf(req.Model, req.Effort),
 			QueueOnly: req.Queue || req.RequestID != "",
 		})
@@ -198,7 +202,7 @@ func (f *Fleet) continueSend(ctx context.Context, req FleetSend, r fleetRoute, r
 			Engine: r.engine, CWD: r.cwd, Resume: r.native, Force: true,
 			AcceptOnLaunch: req.RequestID != "",
 			Settings:       session.SessionSettings{Model: req.Model, Effort: req.Effort},
-			Turn:           session.TurnSpec{Prompt: prompt, Images: req.Images, ServiceTier: strings.TrimSpace(req.ServiceTier)},
+			Turn:           session.TurnSpec{PromptSuggestions: req.PromptSuggestions && row.Parent == "", Prompt: prompt, Images: req.Images, ServiceTier: strings.TrimSpace(req.ServiceTier)},
 		})
 		if runErr != nil {
 			return FleetSendResult{}, runErr
@@ -217,7 +221,7 @@ func (f *Fleet) continueSend(ctx context.Context, req FleetSend, r fleetRoute, r
 			Engine: r.engine, CWD: r.cwd, Resume: r.native, Force: r.engine == "codex",
 			AcceptOnLaunch: req.RequestID != "",
 			Settings:       session.SessionSettings{Model: req.Model, Effort: req.Effort},
-			Turn:           session.TurnSpec{Prompt: prompt, Images: req.Images, ServiceTier: strings.TrimSpace(req.ServiceTier)},
+			Turn:           session.TurnSpec{PromptSuggestions: req.PromptSuggestions && row.Parent == "", Prompt: prompt, Images: req.Images, ServiceTier: strings.TrimSpace(req.ServiceTier)},
 		})
 		if err != nil {
 			return FleetSendResult{}, err

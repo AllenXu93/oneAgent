@@ -250,7 +250,8 @@ type Request struct {
 	// Hold keeps the CLI alive after the turn's result, with Turn.Held as the way to
 	// reach it. It needs attached mode and a driver that declares Compact, and refuses
 	// NoTools and Fork.
-	Hold bool
+	Hold              bool
+	PromptSuggestions bool // opt in at launch, only with Hold
 	// Degrade lets a driver without system prompts or images approximate them instead
 	// of refusing. A system prompt becomes a [system] block at the front of the prompt,
 	// on a new native session only, and images become a list of their paths at the end.
@@ -467,6 +468,8 @@ const (
 
 // Capabilities declares what a driver can do.
 type Capabilities struct {
+	PromptSuggestions bool `json:"prompt_suggestions,omitempty"` // can offer a draft after a successful held turn
+
 	Steer        SteerMode `json:"steer"`
 	SteerImages  bool      `json:"steer_images,omitempty"`
 	Fork         bool      `json:"fork"`

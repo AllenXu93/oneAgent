@@ -97,7 +97,10 @@ type worker struct {
 	// turn, so a message is never appended after the worker has decided to exit.
 	queueSteer sync.Mutex
 	mu         sync.Mutex
-	active     *engine.Turn
+	// A composer can wait for a single ephemeral suggestion for its turn.
+	suggestions    map[string]*suggestionReader
+	stopSuggestion context.CancelFunc
+	active         *engine.Turn
 	// activeID names the running turn, and turnCancel ends it on request. turnDone
 	// closes once its result is saved, so a cancel can answer with it.
 	activeID   string

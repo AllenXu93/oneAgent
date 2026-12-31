@@ -51,6 +51,8 @@ func (codexDriver) Command() string     { return "codex" }
 
 func (codexDriver) Capabilities() Capabilities {
 	return Capabilities{
+		PromptSuggestions: true,
+
 		Steer:        SteerNative,
 		SteerImages:  true,
 		SystemPrompt: true,
@@ -686,7 +688,7 @@ func (t *codexTurn) result(req Request, procErr error) Result {
 func (t *codexTurn) begin(ctx context.Context, rpc *rpcConn, req Request, noToolsModels map[string]bool) error {
 	ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()
-	if err := initializeCodex(ctx, rpc, req.Interactive && !t.compact && !req.NoTools); err != nil {
+	if err := initializeCodex(ctx, rpc, (req.Interactive || req.PromptSuggestions) && !t.compact && !req.NoTools); err != nil {
 		return err
 	}
 	params := map[string]any{"cwd": req.CWD, "approvalPolicy": "never", "sandbox": "danger-full-access"}

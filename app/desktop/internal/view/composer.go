@@ -245,6 +245,9 @@ func (a *App) composer(c *ui.Context) {
 			c.Key("conversation-input")
 			ta := a.composerInput(c, &a.draft, targetCLI).
 				Tooltip(a.sendHint())
+			if suggestion := a.visibleSuggestion(); suggestion != "" {
+				ta = ta.Placeholder(suggestion + "   ⇥ Tab").Tooltip(suggestion + "\nTab 采纳 · Esc 忽略")
+			}
 			ta = ta.OnPaste(a.takePaste)
 			if a.toolbox.focusDraft {
 				ta.Focus().SetTextSelection(len(a.draft), len(a.draft))
@@ -273,6 +276,9 @@ func (a *App) composer(c *ui.Context) {
 					}
 				}
 				if !preparing && a.slashKey(k, items, &a.draft) {
+					return true
+				}
+				if !preparing && a.suggestionKey(k) {
 					return true
 				}
 				if k.Key == ui.KeyEnter && (k.Mods == 0 || k.Mods == ui.Ctrl) {
