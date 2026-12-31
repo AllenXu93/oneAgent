@@ -21,9 +21,10 @@ type CodexQueueAttempt struct {
 }
 
 type codexQueue struct {
-	rpc      *rpcConn
-	threadID string
-	clientID string
+	rpc           *rpcConn
+	threadID      string
+	clientID      string
+	completedTurn string
 }
 
 type codexQueuedSubmission struct {
@@ -60,11 +61,19 @@ func StartCodexQueue(ctx context.Context, req Request, sink Sink, messageID stri
 	req.Dir, req.Adopt = "", nil
 	sink = sink.withDefaults()
 
+	var draft *codexQueueDraft
+	if req.PromptSuggestions && attempt == nil {
+		draft = &codexQueueDraft{answer: &codexTurn{sink: Sink{}.withDefaults(), started: make(chan struct{}), done: make(chan struct{})}}
+	}
 	// Keep this connection alive briefly on cancellation so a pending message
 	// can be removed. It owns no native writer and exits on EOF.
 	rpc, err := startRPC(context.WithoutCancel(ctx), "codex app-server", jsonRPC, req, sink,
 		[]string{"app-server", "--listen", "stdio://"}, rpcHandlers{
-			notify:  func(string, json.RawMessage, json.RawMessage) {},
+			notify: func(method string, params, raw json.RawMessage) {
+				if draft != nil && (method == "item/completed" || method == "turn/completed") {
+					draft.answer.notify(codexNotification{method, params, raw})
+				}
+			},
 			request: func(string) {},
 		})
 	if err != nil {
@@ -118,12 +127,22 @@ func StartCodexQueue(ctx context.Context, req Request, sink Sink, messageID stri
 	}
 
 	done := make(chan Result, 1)
+	turn := &Turn{Done: done}
+	if draft != nil {
+		draft.queue, draft.closeRPC = &queue, closeRPC
+		turn.Suggestion = draft
+	}
 	go func() {
 		result := queue.follow(ctx, sink, *attempt, submission, save)
-		closeRPC()
+		if draft != nil {
+			draft.user, _, _, _ = DecodePrompt("codex", req.Prompt, nil, nil)
+			draft.reply = result.Output
+		} else {
+			closeRPC()
+		}
 		done <- result
 	}()
-	return &Turn{Done: done}, nil
+	return turn, nil
 }
 
 func (q codexQueue) call(ctx context.Context, method string, params map[string]any, response any) error {
@@ -223,7 +242,7 @@ func (q codexQueue) observed(ctx context.Context, before, nativeTurn string) (co
 	return found, err
 }
 
-func (q codexQueue) follow(ctx context.Context, sink Sink, attempt CodexQueueAttempt, receipt codexQueuedSubmission, save func(CodexQueueAttempt) error) Result {
+func (q *codexQueue) follow(ctx context.Context, sink Sink, attempt CodexQueueAttempt, receipt codexQueuedSubmission, save func(CodexQueueAttempt) error) Result {
 	interval := testwait.Period(2 * time.Second)
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
@@ -287,6 +306,9 @@ func (q codexQueue) follow(ctx context.Context, sink Sink, attempt CodexQueueAtt
 			finished := turn.finished()
 			nextItem = turn.replayItems(observedTurn, nextItem, finished)
 			if finished {
+				if turn.Status == "completed" {
+					q.completedTurn = turn.ID
+				}
 				observedTurn.status = turn.Status
 				if turn.Error != nil {
 					observedTurn.failure = turn.Error.Message

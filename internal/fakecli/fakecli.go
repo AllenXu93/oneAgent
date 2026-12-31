@@ -219,6 +219,10 @@ func Codex() {
 			ID     int64  `json:"id"`
 			Method string `json:"method"`
 			Params struct {
+				Ephemeral    bool   `json:"ephemeral"`
+				Isolated     bool   `json:"isolatedDynamicTools"`
+				Model        string `json:"model"`
+				Provider     string `json:"modelProvider"`
 				ThreadID     string `json:"threadId"`
 				Effort       string `json:"effort"`
 				ServiceTier  string `json:"serviceTierForTurn"`
@@ -245,6 +249,12 @@ func Codex() {
 		case "initialize":
 			write(map[string]any{"id": req.ID, "result": map[string]any{"userAgent": "fake"}})
 		case "thread/start":
+			if req.Params.Ephemeral {
+				thread = "draft-only"
+				isolated := req.Params.Isolated && os.Getenv("FAKE_CODEX_DRAFT") != "unsupported"
+				write(map[string]any{"id": req.ID, "result": map[string]any{"thread": map[string]any{"id": thread, "ephemeral": true}, "isolatedDynamicTools": isolated, "modelProvider": req.Params.Provider, "model": req.Params.Model}})
+				continue
+			}
 			write(map[string]any{"id": req.ID, "result": map[string]any{"thread": map[string]any{"id": thread}}})
 		case "thread/sample":
 			if os.Getenv("FAKE_CODEX_HOLD_SAMPLE") == "" {
@@ -253,6 +263,10 @@ func Codex() {
 		case "thread/sample/cancel":
 			write(map[string]any{"id": req.ID, "result": map[string]any{}})
 		case "thread/read":
+			if os.Getenv("FAKE_CODEX_DRAFT") != "" {
+				write(map[string]any{"id": req.ID, "result": map[string]any{"thread": map[string]any{"id": req.Params.ThreadID, "modelProvider": "original-provider", "model": "original-model"}}})
+				continue
+			}
 			path := "/test/sessions/2026/12/31/rollout.jsonl"
 			if os.Getenv("FAKE_CODEX_ARCHIVED") != "" {
 				path = "/test/archived_sessions/rollout.jsonl"
@@ -285,6 +299,19 @@ func Codex() {
 			}
 			write(map[string]any{"id": req.ID, "error": map[string]any{"code": -32601, "message": "method not found"}})
 		case "turn/start":
+			if thread == "draft-only" {
+				path := os.Getenv("FAKE_CODEX_NATIVE_QUEUE")
+				_ = os.WriteFile(path+".draft", []byte(text), 0600)
+				if os.Getenv("FAKE_CODEX_DRAFT") == "stale" {
+					_ = os.WriteFile(path+".advanced", nil, 0600)
+				}
+				write(map[string]any{"id": req.ID, "result": map[string]any{"turn": map[string]any{"id": turn}}})
+				if os.Getenv("FAKE_CODEX_DRAFT") != "hang" {
+					message("继续验证这次改动")
+					complete()
+				}
+				continue
+			}
 			write(map[string]any{"id": req.ID, "result": map[string]any{"turn": map[string]any{"id": turn}}})
 			notify("turn/started", map[string]any{"threadId": thread, "turn": map[string]any{"id": turn}})
 			// A subthread's traffic shares this connection and must be ignored.

@@ -91,9 +91,8 @@ func (w *worker) followSuggestion(conn net.Conn, turnID string) {
 	}
 }
 
-func (r *suggestionReader) offer(parent context.Context, cli engine.Held, prompt string) {
-	s, ok := cli.(engine.PromptSuggester)
-	if !ok || r.ctx.Err() != nil || parent.Err() != nil {
+func (r *suggestionReader) offer(parent context.Context, s engine.PromptSuggester, prompt string) {
+	if r.ctx.Err() != nil || parent.Err() != nil {
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.ctx, 15*time.Second)

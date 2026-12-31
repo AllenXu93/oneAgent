@@ -28,6 +28,8 @@ func (grokDriver) Command() string     { return "grok" }
 
 func (grokDriver) Capabilities() Capabilities {
 	return Capabilities{
+		PromptSuggestions: true,
+
 		Steer:        SteerNative,
 		Fork:         true,
 		SystemPrompt: true,

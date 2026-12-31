@@ -230,7 +230,7 @@ func (a *App) settingsConversation(c *ui.Context) {
 		preferenceToggle(c, "后续消息默认排队", "关闭后优先加入本轮。按 Ctrl+Enter 可临时切换发送方式，由原 Codex 窗口控制的轮次只能排队。", &queue)
 		b.PreferSteer = !queue
 		ui.Divider(c)
-		preferenceToggle(c, "推荐下一句", "本机 Codex 和 Claude Code 回复后，在空输入框显示建议。Tab 采纳，Esc 忽略。可能额外消耗模型用量。", &b.PromptSuggestions)
+		preferenceToggle(c, "推荐下一句", "本机 Codex、Claude Code 及支持建议的 agy、Grok。Tab 采纳，Esc 忽略。可能额外消耗模型用量。", &b.PromptSuggestions)
 		ui.Divider(c)
 		follow := !b.KeepPosition
 		preferenceToggle(c, "发送时跳到最新消息", "关闭后，向上翻阅时发送普通消息会保留阅读位置。", &follow)

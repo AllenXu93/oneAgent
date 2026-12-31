@@ -489,6 +489,7 @@ func (t *codexTurn) outcome(procErr error) error {
 }
 
 func (d codexDriver) Start(ctx context.Context, req Request, sink Sink) (*Turn, error) {
+	req.Hold = req.Hold || req.PromptSuggestions
 	req, err := checkRequest(d, d.Capabilities(), req)
 	if err != nil {
 		return nil, err
@@ -663,6 +664,7 @@ func startCodex(ctx context.Context, req Request, sink Sink, probeArgs []string,
 	}
 	if held != nil {
 		turn.Held = held
+		turn.Suggestion = held
 	}
 	return turn, nil
 }

@@ -251,7 +251,7 @@ type Request struct {
 	// reach it. It needs attached mode and a driver that declares Compact, and refuses
 	// NoTools and Fork.
 	Hold              bool
-	PromptSuggestions bool // opt in at launch, only with Hold
+	PromptSuggestions bool // opt in at launch, including on a native queue handoff
 	// Degrade lets a driver without system prompts or images approximate them instead
 	// of refusing. A system prompt becomes a [system] block at the front of the prompt,
 	// on a new native session only, and images become a list of their paths at the end.
@@ -320,7 +320,10 @@ type Turn struct {
 	// Steer is used when the engine does not accept a client message ID.
 	SteerWithID func(context.Context, string, string) error
 	Done        <-chan Result
-	Held        Held // set only when Request.Hold was
+	Held        Held // for a finalizer or a driver that samples on the live writer
+	// Suggestion is independent of writer ownership. When requested the caller
+	// closes it after Done, even if the composer no longer wants the draft.
+	Suggestion PromptSuggester
 }
 
 var (
@@ -468,7 +471,7 @@ const (
 
 // Capabilities declares what a driver can do.
 type Capabilities struct {
-	PromptSuggestions bool `json:"prompt_suggestions,omitempty"` // can offer a draft after a successful held turn
+	PromptSuggestions bool `json:"prompt_suggestions,omitempty"` // can offer a draft after a successful turn
 
 	Steer        SteerMode `json:"steer"`
 	SteerImages  bool      `json:"steer_images,omitempty"`

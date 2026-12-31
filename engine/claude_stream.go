@@ -340,6 +340,7 @@ func claudeStream(ctx context.Context, req Request, sink Sink, prompt any, parse
 	}
 	if held != nil {
 		turn.Held = held
+		turn.Suggestion = held
 	}
 	return turn, nil
 }
