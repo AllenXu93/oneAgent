@@ -133,10 +133,10 @@ func (a *App) composerBar(c *ui.Context, attachmentActions, controls, actions fu
 		// Give the selectors their own line, and keep the actions at
 		// the bottom without spending a whole row on the send arrow.
 		row().Wrap().Children(controls)
-		row().Wrap().Children(func() {
+		row().Gap(3).Wrap().Children(func() {
 			attachmentActions()
 			ui.Spacer(c)
-			actions()
+			ui.Row(c).AlignItems(ui.Center).Gap(6).Shrink(0).Children(actions)
 		})
 	case stacked:
 		row().Children(attachmentActions)
