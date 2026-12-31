@@ -71,3 +71,55 @@ func TestScheduledUpdateVisible(t *testing.T) {
 		t.Fatalf("unexpected task update: %s", text)
 	}
 }
+
+func TestScheduledPromptMarkdown(t *testing.T) {
+	fs := newFakeSource(t)
+	fs.rows = fs.rows[:1]
+	fs.rows[0].Engine, fs.rows[0].Status, fs.rows[0].Active = "codex", "completed", false
+	command := "loopx --format json " + strings.Repeat("--option value ", 16) + "--end"
+	prompt := "LoopX managed heartbeat bootstrap v2\n**每次唤醒先执行：**\n```sh\n" + command + "\n```\n读取完整结果，保留 `task_body`。"
+	fs.events["m:a"] = []engine.Event{
+		{Type: engine.TypeNotice, Time: time.Now(), TurnID: "job", Kind: engine.NoticeScheduledTask, Summary: "巡检", Text: prompt},
+	}
+	a := New(fs)
+	a.watching.Wait()
+	w := ui.NewTester(a.View, 1120, 780)
+	w.Frame()
+	w.Frame()
+	checkPreview := func() {
+		t.Helper()
+		if !w.HasText("显示更多") || !w.HasText("LoopX managed heartbeat bootstrap v2\n每次唤醒先执行：") || w.HasText("--end") || w.HasText("```") || w.HasText("**") {
+			t.Fatalf("unexpected preview: %q", w.Texts())
+		}
+	}
+	checkPreview()
+	clickAccess(t, w, "显示更多")
+	w.Frame()
+	if !w.HasText("每次唤醒先执行") || !w.HasText("task_body") || w.HasText("```") || w.HasText("**") || w.HasText("`task_body`") {
+		t.Fatalf("expected rendered Markdown: %q", w.Texts())
+	}
+	code, ok := w.Find(command)
+	if !ok || code.H > 32 || code.W < 200 || code.X+code.W > 1120 {
+		t.Fatalf("expected single, unwrapped command, got %+v in %q", code, w.Texts())
+	}
+	w.Scroll(code.X+50, code.Y+5, 5000, 0)
+	w.Frame()
+	moved, ok := w.Find(command)
+	if !ok || moved.X >= code.X || moved.X+moved.W > 1120 {
+		t.Fatalf("code did not scroll horizontally: %+v -> %+v", code, moved)
+	}
+	if a.detail.Turns[0].Scheduled.Prompt != prompt {
+		t.Fatal("rendering changed the stored prompt")
+	}
+	clickAccess(t, w, "收起")
+	w.Frame()
+	checkPreview()
+}
+
+func TestScheduledPromptPreservesCode(t *testing.T) {
+	const code = "~~~sh\nprintf 'a  b'\n  echo **literal**\n~~~"
+	p := prepareScheduledPrompt(code + "\n第一行\n第二行")
+	if p.preview != "printf 'a  b'\necho **literal**" || p.body != code+"\n第一行  \n第二行" {
+		t.Fatalf("unexpected prompt: %+v", p)
+	}
+}
