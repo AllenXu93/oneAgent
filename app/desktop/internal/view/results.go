@@ -40,6 +40,7 @@ type turnResultPanel struct {
 	cancel        context.CancelFunc
 	listPercent   float32
 	listCollapsed bool
+	expanded      bool
 
 	summary     turnresult.Reply
 	summaryBusy bool
@@ -496,6 +497,11 @@ func (a *App) resultReviewOpen() bool {
 		a.newChat == nil && a.reviews.overview.NativeID == "" && resultFiles(p.summary.Review.Summary) > 0
 }
 
+const (
+	diffListMin  float32 = 160
+	diffPatchMin float32 = 252
+)
+
 func (a *App) resultReviewWorkspace(c *ui.Context, p *turnResultPanel) {
 	t := c.Theme()
 	a.refreshTurnResult(c, p)
@@ -513,6 +519,7 @@ func (a *App) resultReviewWorkspace(c *ui.Context, p *turnResultPanel) {
 			ui.Text(c, fmt.Sprintf("+%d", s.Added)).FontSize(11).TextColor(t.Success)
 			ui.Text(c, fmt.Sprintf("−%d", s.Deleted)).FontSize(11).TextColor(t.Danger)
 		}
+		inspectorExpandButton(c, &p.expanded)
 		if fileButton(c, "×", "关闭 Diff").Tooltip("关闭 Diff（Esc）").Clicked() || a.resultEscape(c) {
 			a.closeTurnResult()
 			c.AnimationFrame()
@@ -534,11 +541,21 @@ func (a *App) resultReviewWorkspace(c *ui.Context, p *turnResultPanel) {
 	if p.listPercent == 0 {
 		p.listPercent = listPercent
 	}
-	ui.SplitPercent(c, &p.listPercent, func() {
+	width := a.sessionPanesTotalWidth(c)
+	if !p.expanded {
+		width = (width - 1) * (1 - a.previewSplit(width)/100)
+	}
+	usable := max(width-1, 1)
+	split := clampFloat32(p.listPercent, diffListMin*100/usable, 100-diffPatchMin*100/usable)
+	before := split
+	ui.SplitPercent(c, &split, func() {
 		ui.Column(c).Fill().MinWidth(0).Clip().Children(func() { a.turnResultContents(c, p) })
 	}, func() {
 		ui.Column(c).Fill().MinWidth(0).Clip().Children(func() { a.resultPatchView(c, p) })
 	}).SplitReset(listPercent).FillWidth().Grow(1).MinHeight(0)
+	if split != before {
+		p.listPercent = split
+	}
 }
 
 func (a *App) resultEscape(c *ui.Context) bool {

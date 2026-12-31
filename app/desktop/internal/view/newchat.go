@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -82,6 +83,8 @@ type newChatState struct {
 	// /new from a remote conversation would otherwise leave the prompt in a
 	// window that still looks new; the turn starts when the catalog lands.
 	pendingSend bool
+	restored    bool
+	waiting     newChatSubmission
 	// focus asks the next frame to put the caret in the message, so the "+"
 	// button lands on typing rather than on choosing a directory again.
 	focus bool
@@ -104,10 +107,6 @@ func (a *App) openNewChat(dir string) {
 // openNewChatMachine is the same window for a remote directory: the
 // conversation runs on machine, whose catalog replaces this machine's.
 func (a *App) openNewChatMachine(dir, machine string) {
-	a.closeBoard()
-	a.settings = nil
-	a.assistant = nil
-	a.recap = nil
 	nc := &newChatState{
 		Dir: strings.TrimSpace(dir), Workspace: noWorkspace, focus: true, Machine: machine,
 	}
@@ -116,18 +115,7 @@ func (a *App) openNewChatMachine(dir, machine string) {
 			nc.Workspace, nc.workspacePath = ws, nc.Dir
 		}
 	}
-	a.newChat = nc
-	a.slash = slashState{}
-	a.quota = nil
-	if machine == "" {
-		a.loadEngines()
-	} else {
-		a.loadNewChatEngines(nc)
-	}
-	a.syncNewChat(nc)
-	if a.win != nil {
-		a.win.Invalidate()
-	}
+	a.showNewChat(nc)
 }
 
 // openForkChat opens the new-conversation window over a session's
@@ -153,6 +141,12 @@ func (a *App) openForkChat(s model.Session, at turnview.ForkAction, draft string
 	if at.Fresh {
 		nc.forkKey = ""
 	}
+	a.showNewChat(nc)
+}
+
+func (a *App) showNewChat(nc *newChatState) {
+	a.leaveNewChat()
+	a.pickOpen = ""
 	a.closeBoard()
 	a.settings = nil
 	a.assistant = nil
@@ -187,17 +181,17 @@ func (a *App) loadNewChatEngines(nc *newChatState) {
 		defer cancel()
 		list, err := a.src.EnginesFor(ctx, nc.Machine)
 		a.onMain(func() {
+			nc.enginesLoading = false
 			if a.newChat != nc {
 				return
 			}
-			nc.enginesLoading = false
 			if nc.enginesDirty {
 				a.loadNewChatEngines(nc)
 				return
 			}
 			if err != nil {
 				nc.enginesErr = "读取 " + nc.Machine + " 的 agent 失败: " + err.Error()
-				nc.pendingSend = false
+				nc.cancelWaiting()
 			} else {
 				nc.engines, nc.enginesErr, nc.enginesLoaded = list, "", true
 			}
@@ -255,7 +249,12 @@ func (a *App) sendPending(nc *newChatState) {
 	if nc == nil || !nc.pendingSend || a.newChat != nc || nc.sending || !a.newChatCatalogReady(nc) {
 		return
 	}
-	nc.pendingSend = false
+	unchanged := nc.waiting.matches(nc)
+	nc.cancelWaiting()
+	if !unchanged {
+		nc.Err = "内容或运行设置已更改，请确认后重新发送。"
+		return
+	}
 	a.createSession()
 }
 
@@ -312,7 +311,7 @@ func (a *App) loadEngines() {
 			if err != nil {
 				a.enginesErr = "读取 agent 失败: " + err.Error()
 				if a.newChat != nil && a.newChat.Machine == "" {
-					a.newChat.pendingSend = false
+					a.newChat.cancelWaiting()
 				}
 			} else {
 				a.engines, a.enginesErr, a.enginesLoaded = list, "", true
@@ -420,8 +419,10 @@ func (a *App) newChatView(c *ui.Context) {
 	if c.Shortcut(0, ui.KeyEscape) {
 		if a.pickOpen != "" {
 			a.pickOpen = ""
+		} else if nc.pendingSend {
+			nc.cancelWaiting()
 		} else {
-			a.newChat = nil
+			a.leaveNewChat()
 			return
 		}
 	}
@@ -430,12 +431,28 @@ func (a *App) newChatView(c *ui.Context) {
 	// it, the way the reference client's home screen puts the composer on
 	// the canvas rather than on another pane.
 	ui.Column(c).Fill().Background(colors.sidebar).Children(func() {
-		ui.Row(c).FillWidth().Padding(12, 24).Justify(ui.End).Children(func() {
-			if compactAction(c, dialogCloseGlyph, "取消").Tooltip("关闭新建对话").Clicked() {
-				a.newChat = nil
+		ui.Row(c).FillWidth().Padding(12, 24).Gap(6).AlignItems(ui.Center).Justify(ui.End).Wrap().Children(func() {
+			a.newDraftPicker(c)
+			if nc.restored {
+				ui.Text(c, "已恢复草稿").FontSize(11.5).TextColor(t.TextMuted)
+			}
+			if nc.Draft != "" || len(nc.Attachments) > 0 {
+				discard := ui.Button(c, "丢弃草稿").FontSize(12)
+				if discard.Clicked() {
+					nc.cancelWaiting()
+				}
+				a.pickOpenOn(c, discard, "discard-draft", pickSpec{min: 150, max: 210, sections: []pickSection{
+					{options: []pickOption{{label: "确认丢弃草稿", value: "discard"}}},
+				}}, func(string) { a.newChat = nil })
+			}
+			if compactAction(c, dialogCloseGlyph, "取消").Tooltip("关闭并保留草稿").Clicked() {
+				a.leaveNewChat()
 			}
 		})
 
+		if a.newChat != nc {
+			return
+		}
 		_, paneH := c.Size()
 		ui.Scroll(c).Grow(1).FillWidth().Children(func() {
 			// The dialog sits in the middle of the pane while it fits, and
@@ -596,7 +613,7 @@ func (a *App) newChatView(c *ui.Context) {
 								}
 								ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
 									ui.Icon(c, folderMark).Size(14, 14).TextColor(t.TextMuted)
-									ui.Text(c, location).FontSize(12).TextColor(t.TextMuted).SingleLine().Shrink(1).MinWidth(0).Tooltip(location)
+									ui.Text(c, location).FontSize(12).TextColor(t.TextMuted).SingleLine().TruncateMiddle().Shrink(1).MinWidth(0).Tooltip(location)
 								})
 							}
 							if nc.Machine != "" && nc.editingWorkspace {
@@ -611,7 +628,18 @@ func (a *App) newChatView(c *ui.Context) {
 							}
 						}
 
-						if nc.Err != "" {
+						if nc.pendingSend && !nc.waiting.matches(nc) {
+							nc.cancelWaiting()
+							nc.Err = "内容或运行设置已更改，请确认后重新发送。"
+						}
+						if nc.pendingSend {
+							ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
+								ui.Text(c, "等待 Agent 就绪后发送").FontSize(12)
+								if ui.Button(c, "取消发送").Clicked() {
+									nc.cancelWaiting()
+								}
+							})
+						} else if nc.Err != "" {
 							ui.Text(c, nc.Err).FontSize(11).TextColor(t.Danger)
 						} else if a.machineOffline(nc.Machine) {
 							ui.Text(c, nc.Machine+" 已离线，草稿已保留。").FontSize(11).TextColor(t.TextMuted)
@@ -665,13 +693,21 @@ func (nc *newChatState) canAttach() bool {
 func (a *App) newChatSendButton(c *ui.Context, nc *newChatState) {
 	hasContent := strings.TrimSpace(nc.Draft) != "" || (nc.canAttach() && len(nc.Attachments) > 0)
 	_, available := a.newChatEngineInfo(nc, nc.Engine)
-	canSend := !nc.sending && !a.machineOffline(nc.Machine) && hasContent &&
+	canSend := !nc.pendingSend && nc.Engine != "" && !nc.sending && !a.machineOffline(nc.Machine) && hasContent &&
 		(available || !a.newChatCatalogReady(nc)) && (nc.workspacePath != "" || strings.TrimSpace(nc.Dir) != "")
 	label := "创建并发送"
 	if nc.forkKey != "" {
 		label = "创建分支"
 	}
-	a.composerSend(c, label, canSend, func() { a.createSession() })
+	btn := a.composerSend(c, label, canSend, func() { a.createSession() })
+	switch {
+	case nc.pendingSend:
+		btn.Tooltip("正在等待 Agent 就绪")
+	case nc.workspacePath == "" && strings.TrimSpace(nc.Dir) == "":
+		btn.Tooltip("先选择工作区或目录")
+	case !available:
+		btn.Tooltip("请先选择可用的 Agent")
+	}
 }
 
 // Both composers show the same installed engines and unavailable drivers.
@@ -1064,7 +1100,7 @@ func containsSession(sessions []model.Session, key string) bool {
 // the right pane switches to it and the window closes.
 func (a *App) createSession() bool {
 	nc := a.newChat
-	if nc == nil || nc.sending {
+	if nc == nil || nc.sending || nc.pendingSend {
 		return false
 	}
 	if a.machineOffline(nc.Machine) {
@@ -1097,7 +1133,12 @@ func (a *App) createSession() bool {
 		// remote machine, whose CLIs are read after the window opens: keep the
 		// message and start the turn when they arrive, instead of failing and
 		// leaving /new's prompt in a window that still looks new.
+		if nc.Engine == "" {
+			nc.Err = "正在读取可用的 Agent，请选择后发送。"
+			return false
+		}
 		nc.pendingSend, nc.Err = true, ""
+		nc.waiting = nc.submission()
 		if a.win != nil {
 			a.win.Invalidate()
 		}
@@ -1114,7 +1155,7 @@ func (a *App) createSession() bool {
 		}
 		return false
 	}
-	nc.pendingSend = false
+	nc.cancelWaiting()
 	text = hoistSkill(text, info.Skills)
 	prompt := engine.EncodePrompt(info.ID, text, images, files)
 	dir := strings.TrimSpace(nc.Dir)
@@ -1131,7 +1172,7 @@ func (a *App) createSession() bool {
 		// changes before the first message is sent.
 		ws, create = "", ""
 		if dir == "" {
-			nc.Err = "选择目录或 workspace"
+			nc.Err = "先选择工作区或目录"
 			return false
 		}
 	} else {
@@ -1149,7 +1190,7 @@ func (a *App) createSession() bool {
 			return false
 		}
 		if dir == "" && ws == "" {
-			nc.Err = "选择目录或 workspace"
+			nc.Err = "先选择工作区或目录"
 			return false
 		}
 		if nc.UseWorktree && (nc.Machine != "" || isGitRepositoryDir(nc.Dir)) {
@@ -1181,4 +1222,35 @@ func (a *App) createSession() bool {
 	// on screen while the source starts the agent in the background.
 	a.startSessionShell(nc, info, text, prompt, images, req)
 	return true
+}
+
+// A delayed /new may submit only the same message to the same destination.
+// Check again after catalog defaults have been applied, even if no frame ran
+// between a user edit and the asynchronous callback.
+type newChatSubmission struct {
+	draft, machine, dir, workspace, workspacePath, create, worktree string
+	engine, model, effort, tier                                     string
+	useWorktree, interactive, sameDir                               bool
+	attachments                                                     []string
+}
+
+func (nc *newChatState) submission() newChatSubmission {
+	return newChatSubmission{
+		draft: nc.Draft, machine: nc.Machine, dir: nc.Dir, workspace: nc.Workspace, workspacePath: nc.workspacePath,
+		create: nc.CreateWorkspace, worktree: nc.Worktree, useWorktree: nc.UseWorktree,
+		engine: nc.Engine, model: nc.Model, effort: nc.Effort, tier: nc.ServiceTier,
+		interactive: nc.Interactive, sameDir: nc.sameDir, attachments: slices.Clone(nc.Attachments),
+	}
+}
+
+func (s newChatSubmission) matches(nc *newChatState) bool {
+	return s.draft == nc.Draft && s.machine == nc.Machine && s.dir == nc.Dir && s.workspace == nc.Workspace && s.workspacePath == nc.workspacePath &&
+		s.create == nc.CreateWorkspace && s.worktree == nc.Worktree && s.useWorktree == nc.UseWorktree &&
+		s.engine == nc.Engine && s.model == nc.Model && s.effort == nc.Effort && s.tier == nc.ServiceTier &&
+		s.interactive == nc.Interactive && s.sameDir == nc.sameDir && slices.Equal(s.attachments, nc.Attachments)
+}
+
+func (nc *newChatState) cancelWaiting() {
+	nc.pendingSend = false
+	nc.waiting = newChatSubmission{}
 }

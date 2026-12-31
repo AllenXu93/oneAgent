@@ -50,7 +50,7 @@ func (a *App) filePanelView(c *ui.Context, p *filePanel) {
 	col.Children(func() {
 		maxList := fileListWidthMax
 		if panelW > 0 {
-			maxList = min(fileListWidthMax, max(fileListWidthMin, panelW*0.45))
+			maxList = min(fileListWidthMax, max(fileListWidthMin, min(panelW*0.45, panelW-241)))
 		}
 		if p.listWidth <= 0 {
 			p.listWidth = fileListWidthDefault
@@ -283,7 +283,9 @@ func (a *App) filePreview(c *ui.Context, p *filePanel) {
 			ui.Row(c).FillWidth().Gap(5).AlignItems(ui.Center).Children(func() {
 				ui.Icon(c, fileMark).Size(13, 13).TextColor(t.TextMuted)
 				ui.Text(c, filepath.Base(item.path)).FontSize(12).Bold().SingleLine().TruncateMiddle().Grow(1).MinWidth(0).Tooltip(item.path)
+				inspectorExpandButton(c, &p.expanded)
 				if iconAction(c, xMark, "关闭预览", "关闭预览").Clicked() {
+					p.expanded = false
 					p.preview, p.opening = nil, nil
 					if p.listCollapsed {
 						a.filePane = nil

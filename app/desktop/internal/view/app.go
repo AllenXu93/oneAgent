@@ -138,10 +138,12 @@ type App struct {
 	recap           *recapState
 	assistant       *assistantState
 	assistantReturn *assistantState
+	assistantDrafts map[string]*string
 
 	// newChat is the new-conversation window shown in place of a session.
 	// engines is what this machine's CLIs offer, updated by the daemon inventory feed.
-	newChat *newChatState
+	newChat   *newChatState
+	newDrafts []*newChatState
 	// shells are the sessions this window is starting. Their rows and first
 	// messages show before the source has the session, so a new conversation
 	// opens at once; each one is replaced when its real row arrives.
@@ -219,6 +221,7 @@ type App struct {
 	attachmentsFileScroll ui.ScrollState
 	attachmentsScrollKey  string
 	attachmentDrafts      map[string][]string
+	failedSends           map[string][]outgoingMessage
 	imageSendIDs          map[string]imageSendIdentity
 	modelChoice           string
 	effortChoice          string

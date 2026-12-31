@@ -285,7 +285,7 @@ func (a *App) openReviewGroup(ref store.Ref, group *reviewGroup) bool {
 	if a.selected != key || a.detail == nil {
 		a.openSession(key)
 	} else {
-		a.newChat = nil
+		a.leaveNewChat()
 		a.assistant = nil
 		a.recap = nil
 	}

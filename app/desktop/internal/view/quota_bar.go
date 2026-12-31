@@ -32,9 +32,12 @@ func (a *App) quotaBar(c *ui.Context) {
 			anchor.Background(t.SurfaceHover)
 		}
 		anchor.Children(func() {
-			ui.Text(c, "已用").FontSize(11).TextColor(t.TextMuted)
+			ui.Row(c).Gap(3).Children(func() {
+				ui.Text(c, "本机").FontSize(11).TextColor(t.TextMuted)
+				ui.Text(c, "已用").FontSize(11).TextColor(t.TextMuted)
+			})
 			width, _ := c.Size()
-			room := width - 114
+			room := width - 139
 			hidden := 0
 			for _, r := range q.reports {
 				if !hasQuotaUsage(r) {

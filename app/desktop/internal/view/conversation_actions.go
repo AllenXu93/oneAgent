@@ -40,8 +40,11 @@ func (a *App) changeNewChatMachine(nc *newChatState, machine string) {
 	if machine == nc.Machine || nc.sending || nc.forkFrom != "" {
 		return
 	}
+	nc.cancelWaiting()
+	a.newChat = nil // transfer this form, don't also park it
 	a.openNewChatMachine("", machine)
 	fresh := a.newChat
+	fresh.Interactive = nc.Interactive
 	fresh.Draft, fresh.Attachments, fresh.taskSource, fresh.follow = nc.Draft, nc.Attachments, nc.taskSource, nc.follow
 }
 
@@ -87,11 +90,11 @@ func (a *App) sidebarNewConversation(c *ui.Context) {
 		sections = append(sections, pickSection{title: machine.label, options: options})
 	}
 	if len(sections) == 0 {
-		a.sidebarRow(c, plusMark, "新建对话", func() { a.openNewChat("") })
+		a.sidebarRow(c, plusMark, "新建对话", a.sidebarNewChat)
 		return
 	}
 	ui.Row(c).FillWidth().Gap(2).AlignItems(ui.Center).Children(func() {
-		a.sidebarRow(c, plusMark, "新建对话", func() { a.openNewChat("") }).Grow(1).Shrink(1).MinWidth(0)
+		a.sidebarRow(c, plusMark, "新建对话", a.sidebarNewChat).Grow(1).Shrink(1).MinWidth(0)
 		control := ui.ButtonBase(c).Height(24).Padding(0, 7).Radius(6).AlignItems(ui.Center).Gap(4).
 			Label("在远端环境新建对话").Tooltip("选择远端机器和工作区").Shrink(0)
 		if control.Hovered() || a.pickOpen == "sidebar-new-destination" {

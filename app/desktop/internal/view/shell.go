@@ -131,12 +131,12 @@ func (a *App) startSessionShell(nc *newChatState, info source.EngineInfo, text, 
 	a.sessions = append([]model.Session{sh.Session}, a.sessions...)
 	a.sessionsRev++
 	a.syncIsland()
+	nc.sending = true
 	a.selectShell(sh)
 	// The composer stays readable, but one message at a time: the session it
 	// would send to does not exist yet.
 	a.inflight[sh.Key] = true
 	a.sending[sh.Key] = true
-	nc.sending = true
 	if a.win != nil {
 		a.win.Invalidate()
 	}
@@ -231,7 +231,7 @@ func (a *App) selectShell(sh *shellSession) {
 	a.reviews.overview = store.Ref{}
 	a.reviews.histories = nil
 	a.reviews.create = nil
-	a.newChat = nil
+	a.leaveNewChat()
 	a.settings = nil
 	a.assistant = nil
 	a.recap = nil
@@ -366,13 +366,18 @@ func (a *App) failShell(sh *shellSession, text string) {
 	nc.Err = text
 	nc.Draft = sh.Text
 	nc.Attachments = append([]string(nil), sh.Attachments...)
-	if a.selected == sh.Key {
+	selected := a.selected == sh.Key
+	if selected {
 		a.selected = ""
 		a.setSelected("")
 		a.detail = nil
 		a.detailErr = ""
+	}
+	if selected && a.newChat == nil && a.assistant == nil && a.recap == nil {
 		a.newChat = nc
 		a.syncNewChat(nc)
+	} else {
+		a.newDrafts = append(a.newDrafts, nc)
 	}
 	if a.win != nil {
 		a.win.Invalidate()

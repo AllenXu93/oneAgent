@@ -130,6 +130,9 @@ var settingsSections = []struct {
 
 // openSettings shows the settings page and starts reading what it lists.
 func (a *App) openSettings() {
+	if a.newChat != nil {
+		a.newChat.cancelWaiting()
+	}
 	a.closeBoard()
 	a.assistant = nil
 	a.recap = nil

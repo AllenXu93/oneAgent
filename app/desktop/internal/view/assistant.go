@@ -54,7 +54,7 @@ func (a *App) enterAssistant(req gatewayapi.AssistantRequest) {
 	a.pickOpen = ""
 	a.readingSession = ""
 	a.settings = nil
-	a.newChat = nil
+	a.leaveNewChat()
 	a.recap = nil
 	a.stopConversationFeed()
 	a.completions.target = source.TurnCompletion{}
@@ -65,7 +65,10 @@ func (a *App) enterAssistant(req gatewayapi.AssistantRequest) {
 		return
 	}
 	if a.assistant == nil {
-		a.assistant = &assistantState{drafts: map[string]*string{}}
+		if a.assistantDrafts == nil {
+			a.assistantDrafts = map[string]*string{}
+		}
+		a.assistant = &assistantState{drafts: a.assistantDrafts}
 	}
 	a.askAssistant(req)
 }
@@ -75,6 +78,12 @@ func (st *assistantState) refresh() gatewayapi.AssistantRequest {
 		return gatewayapi.AssistantRequest{Op: "open", ThreadID: st.data.ThreadID}
 	}
 	return gatewayapi.AssistantRequest{Op: "list"}
+}
+
+func (st *assistantState) clearSentDraft(p gatewayapi.AssistantRequest) {
+	if draft := st.drafts[p.ThreadID]; draft != nil && strings.TrimSpace(*draft) == p.Text {
+		*draft = ""
+	}
 }
 
 func (st *assistantState) apply(p gatewayapi.AssistantRequest, out gatewayapi.AssistantSnapshot) {
@@ -117,9 +126,7 @@ func (st *assistantState) apply(p gatewayapi.AssistantRequest, out gatewayapi.As
 		st.edit = &gatewayapi.AssistantChange{Name: cfg.Name, Enabled: cfg.Enabled, URL: cfg.URL, Model: cfg.Model}
 	}
 	if p.Op == "send" && out.Enabled {
-		if draft := st.drafts[p.ThreadID]; draft != nil && strings.TrimSpace(*draft) == p.Text {
-			*draft = ""
-		}
+		st.clearSentDraft(p)
 	}
 	if out.ThreadID != st.data.ThreadID {
 		st.traceID, st.originalID, st.peerKey = "", "", ""
@@ -194,6 +201,10 @@ func (a *App) requestAssistant(p gatewayapi.AssistantRequest, background bool) {
 		defer cancel()
 		out, err := src.Assistant(ctx, p)
 		a.onMain(func() {
+			// A successful receipt can arrive after leaving the assistant.
+			if p.Op == "send" && err == nil && out.Enabled && a.assistant != st {
+				st.clearSentDraft(p)
+			}
 			if a.assistant != st || gen != st.generation {
 				return
 			}

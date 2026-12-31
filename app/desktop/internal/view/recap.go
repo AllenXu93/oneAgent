@@ -141,7 +141,7 @@ const (
 func (a *App) openRecap() {
 	a.closeBoard()
 	a.settings = nil
-	a.newChat = nil
+	a.leaveNewChat()
 	a.pickOpen = ""
 	a.stopConversationFeed()
 	a.completions.target = source.TurnCompletion{}
@@ -642,6 +642,7 @@ func (a *App) recapHeader(c *ui.Context) {
 		ui.Row(c).FillWidth().MinHeight(26).Gap(8).AlignItems(ui.Center).Children(func() {
 			ui.Icon(c, recapMark).Size(22, 22).TextColor(t.TextMuted)
 			paneTitle(c, "时间轴")
+			ui.Text(c, "全部机器").FontSize(11).TextColor(t.TextMuted).SingleLine()
 			ui.Text(c, "按时间看你说过的每一句话").FontSize(10).TextColor(t.TextMuted).SingleLine().Shrink(1)
 			ui.Spacer(c)
 			switch {

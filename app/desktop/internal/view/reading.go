@@ -47,7 +47,7 @@ func (a *App) openSessionWithDraft(key string, keepDraft bool) {
 	}
 	// Opening a session leaves the new-conversation window, even when the
 	// clicked row is the one that was open before it.
-	a.newChat = nil
+	a.leaveNewChat()
 	a.settings = nil
 	a.assistant = nil
 	a.recap = nil

@@ -195,7 +195,7 @@ func (a *App) headerIcons(c *ui.Context, show, compact bool) {
 				a.terminalIcons(c)
 			}
 		case compact:
-			ui.Row(c).Width(3*26 + 2*6)
+			ui.Row(c).Width(3*26 + 2*3)
 		default:
 			n := 4 // detail, bookmark, files, CLI attach
 			if !a.detail.Session.Remote {
@@ -204,7 +204,7 @@ func (a *App) headerIcons(c *ui.Context, show, compact bool) {
 			if sessionID != "" {
 				n++
 			}
-			ui.Row(c).Width(float32(n*26 + (n-1)*6))
+			ui.Row(c).Width(float32(n*26 + (n-1)*3))
 		}
 		more := ui.Row(c).Size(26, 26).Justify(ui.Center).AlignItems(ui.Center).
 			Radius(7).Label("工具栏选项")
@@ -272,7 +272,7 @@ func iconAction(c *ui.Context, mark *ui.SVG, label, tip string) ui.Element {
 func (a *App) headerGlyph(c *ui.Context, mark *ui.SVG, tip string, color ui.Color, active bool) ui.Element {
 	t := c.Theme()
 	btn := ui.Row(c).Size(26, 26).Justify(ui.Center).AlignItems(ui.Center).
-		Radius(7).Label(tip)
+		Radius(7).Role(ui.RoleButton).Label(tip).Tooltip(tip)
 	if active {
 		btn.Background(t.Selection)
 	} else if btn.Hovered() {

@@ -203,6 +203,9 @@ func (a *App) showAgentBoard() {
 
 func (a *App) startBoard(b *agentBoard) {
 	a.closeBoard()
+	if a.newChat != nil {
+		a.newChat.cancelWaiting()
+	}
 	a.assistant = nil
 	a.recap = nil
 	a.pickOpen = ""

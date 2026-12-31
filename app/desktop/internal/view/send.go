@@ -72,7 +72,7 @@ func (a *App) sendDraft(text string, steer bool, annotation *draftQuote) bool {
 		return false
 	}
 	key := a.selected
-	draftKey := a.composerDraftKey()
+	originalText := text
 	// Another request is still on its way to the source. A running turn is
 	// not a reason to wait: the message is queued, and the composer can steer
 	// it into the current turn.
@@ -83,12 +83,6 @@ func (a *App) sendDraft(text string, steer bool, annotation *draftQuote) bool {
 	if !ok {
 		return false
 	}
-	// One watch per session is enough; it sees the new turn too.
-	startWatch := !a.sending[key]
-	// A session that is already working puts the message in the queue card,
-	// not in the transcript: there is no bubble to insert and then withdraw.
-	working := s.Active || a.sending[key] || len(a.pendings(key)) > 0
-
 	// Pictures go to the engine as images; other files are named in the
 	// prompt, which every engine can read.
 	images, files := splitAttachments(attachments)
@@ -139,23 +133,35 @@ func (a *App) sendDraft(text string, steer bool, annotation *draftQuote) bool {
 		req.Queue = pending.queue
 		a.imageSendIDs[key] = pending
 	}
-	// The running process was started without these, so the message cannot
-	// join its turn; it waits for its own. The reason is kept with it so the
-	// queued row and the receipt can say why instead of only that it is.
-	reason := steerReason(len(images), req.Model != "", req.Effort != "")
-	steerable := reason == "" && req.ServiceTier == ""
 	if annotation != nil {
 		a.rememberPrompt(key, annotation.Comment)
 	} else {
 		a.rememberPrompt(key, text)
 	}
+	a.forgetFailure(key, req.RequestID)
+	target := s.Machine
+	if target == "" {
+		target = "本机"
+	}
+	a.dispatchMessage(s, outgoingMessage{target: target + " · " + s.CWD + " · " + s.Engine, req: req, text: originalText, attachments: attachments, quotes: quotes, steer: steer}, annotation, false)
+	return true
+}
 
+func (a *App) dispatchMessage(s model.Session, msg outgoingMessage, annotation *draftQuote, retry bool) {
+	req := msg.req
+	key := req.Key
+	draftKey := a.composerDraftKey()
+	text, quotes, attachments, steer := msg.text, msg.quotes, msg.attachments, msg.steer
+	startWatch := !a.sending[key]
+	working := s.Active || a.sending[key] || len(a.pendings(key)) > 0
+	reason := steerReason(len(req.Images), req.Model != "", req.Effort != "")
+	steerable := reason == "" && req.ServiceTier == ""
 	a.inflight[key] = true
 	a.sending[key] = true
 	a.sendErr = ""
 	a.receipt = ""
 	a.reviews.picker = nil
-	if annotation == nil {
+	if annotation == nil && !retry {
 		a.draft = ""
 		a.quotes = nil
 		if a.annotations.anchor == "" {
@@ -168,12 +174,17 @@ func (a *App) sendDraft(text string, steer bool, annotation *draftQuote) bool {
 	}
 	// What is on screen now cannot be this message, so it is not its echo.
 	before := a.seenMessages(key)
-	optimistic := echoMessage{Text: prompt, Images: images, At: time.Now(), RequestID: req.RequestID, Before: before}
+	optimistic := echoMessage{Text: req.Text, Images: req.Images, At: time.Now(), RequestID: req.RequestID, Before: before}
 	var localID string
 	a.resetAttachmentsScroll()
 	if working {
 		// A queued message belongs to the queue card from the start. Its id is
 		// local until the source names the turn the queue holds it behind.
+		// A manual resubmission with the same request ID replaces its
+		// unknown echo. Both rows would otherwise have the same UI key.
+		if prior := a.echo[key]; prior.RequestID == req.RequestID {
+			delete(a.echo, key)
+		}
 		localID = pendingLocalPrefix + req.RequestID
 		a.addPending(pendingSend{
 			Engine: s.Engine,
@@ -208,41 +219,41 @@ func (a *App) sendDraft(text string, steer bool, annotation *draftQuote) bool {
 					a.removePending(localID)
 				}
 				unknown := errors.Is(err, store.ErrSendUnknown)
+				if startWatch {
+					delete(a.sending, key)
+				}
+				if a.seenMessages(key)[req.RequestID] {
+					// The transcript can beat even an unsuccessful response.
+					delete(a.imageSendIDs, key)
+					a.invalidate()
+					return
+				}
 				if unknown {
 					echo := a.echo[key]
 					if echo.Text == "" && localID != "" {
 						echo = optimistic
 					}
-					echo.Unknown = true
-					a.echo[key] = echo
+					if echo.RequestID == req.RequestID {
+						echo.Unknown = true
+						a.echo[key] = echo
+					}
 				} else {
-					delete(a.echo, key)
+					if a.echo[key].RequestID == req.RequestID {
+						delete(a.echo, key)
+					}
 					delete(a.imageSendIDs, key)
 				}
-				if startWatch {
-					delete(a.sending, key)
-				}
-				if a.composerDraftKey() != draftKey {
-					if annotation != nil {
-						return
+				if annotation != nil {
+					if a.composerDraftKey() == draftKey {
+						a.sendErr = "发送失败：" + err.Error()
+						if unknown {
+							a.sendErr = "未能确认批注是否已发送，请先查看会话，避免重复发送。"
+						}
 					}
-					if a.drafts[draftKey] == "" {
-						a.drafts[draftKey] = text
-					}
-					a.quoteDrafts[draftKey] = appendQuotes(quotes, a.quoteDrafts[draftKey]...)
-					a.attachmentDrafts[draftKey] = appendAttachments(attachments, a.attachmentDrafts[draftKey]...)
-					return
-				}
-				a.sendErr = "发送失败：" + err.Error()
-				if unknown {
-					a.sendErr = "发送结果未知，可用原内容重试查询回执。"
-				}
-				if annotation == nil {
-					if a.draft == "" {
-						a.draft = text
-					}
-					a.quotes = appendQuotes(quotes, a.quotes...)
-					a.attachments = appendAttachments(attachments, a.attachments...)
+				} else {
+					msg.unknown = unknown
+					msg.problem = err.Error()
+					a.rememberFailure(msg)
 				}
 				if a.win != nil {
 					a.win.Invalidate()
@@ -348,7 +359,7 @@ func (a *App) sendDraft(text string, steer bool, annotation *draftQuote) bool {
 				}
 				a.sentTurns[unsentTurn(result.Key, "id:"+result.TurnID)] = true
 			}
-			a.receipt = receiptLabel(result.Mode)
+			receipt := receiptLabel(result.Mode)
 			queued := pendingSend{
 				Engine: s.Engine,
 				Key:    result.Key, TurnID: result.TurnID,
@@ -363,20 +374,22 @@ func (a *App) sendDraft(text string, steer bool, annotation *draftQuote) bool {
 				case hasStartedPrompt(detail, result.TurnID):
 					// The transcript can arrive ahead of the queue receipt.
 					a.removePending(localID)
-					a.receipt = receiptLabel("started")
+					receipt = receiptLabel("started")
 				default:
 					if !a.renamePending(localID, result.TurnID) {
 						a.addPending(queued)
 					}
 					if reason != "" {
-						a.receipt = "已排队：" + reason + "；本轮结束后自动运行"
+						receipt = "已排队：" + reason + "；本轮结束后自动运行"
 					}
 					if steer {
 						switch {
 						case reason != "":
-							a.sendErr = "消息已排队：" + reason + "；本轮结束后自动运行"
+							if a.selected == result.Key {
+								a.sendErr = "消息已排队：" + reason + "；本轮结束后自动运行"
+							}
 						case !engineSteers(s.Engine):
-							a.receipt = "已排队：这个 agent 不支持中途插入；本轮结束后自动运行"
+							receipt = "已排队：这个 agent 不支持中途插入；本轮结束后自动运行"
 						default:
 							a.steerPending(queued)
 						}
@@ -398,11 +411,14 @@ func (a *App) sendDraft(text string, steer bool, annotation *draftQuote) bool {
 					a.echo[result.Key] = echo
 				}
 			}
-			if req.Model != "" {
-				a.sessionModel = req.Model
-			}
-			if req.Effort != "" {
-				a.sessionEffort = req.Effort
+			if a.selected == result.Key {
+				a.receipt = receipt
+				if req.Model != "" {
+					a.sessionModel = req.Model
+				}
+				if req.Effort != "" {
+					a.sessionEffort = req.Effort
+				}
 			}
 			a.refreshQueued(result.Key)
 		})
@@ -410,7 +426,6 @@ func (a *App) sendDraft(text string, steer bool, annotation *draftQuote) bool {
 			a.watch(result.Key)
 		}
 	}()
-	return true
 }
 
 // echoMessage is a message on its way to the transcript: what was sent and
@@ -734,7 +749,25 @@ func (a *App) dropPendingKey(key string) {
 
 // dropStartedPending replaces queue rows only once their prompt is visible.
 func (a *App) dropStartedPending(d *model.Detail, events []engine.Event) {
-	if len(a.pending) == 0 || d == nil {
+	if d == nil {
+		return
+	}
+	key := d.Session.Key
+	if len(a.failedSends[key]) > 0 {
+		for _, e := range events {
+			if e.Type == engine.TypeUser {
+				for _, id := range []string{e.MessageID, e.NativeMessageID} {
+					if id != "" {
+						a.forgetFailure(key, id)
+						if a.imageSendIDs[key].id == id {
+							delete(a.imageSendIDs, key)
+						}
+					}
+				}
+			}
+		}
+	}
+	if len(a.pending) == 0 {
 		return
 	}
 	kept := a.pending[:0]
@@ -793,10 +826,10 @@ func (a *App) steerPending(p pendingSend) bool {
 						}
 					}
 				} else {
-					a.sendErr = "转到当前 turn 失败: " + err.Error()
+					a.sendErr = "加入本轮失败：" + err.Error()
 				}
 			case result.Mode == "steered":
-				a.receipt = "已加入当前 turn"
+				a.receipt = "已加入本轮"
 				a.removePending(p.TurnID)
 				// The queue row goes at once, but the transcript only gains
 				// the message on the next poll, inside the running turn.
@@ -818,10 +851,10 @@ func (a *App) steerPending(p pendingSend) bool {
 				// Nothing took the message mid-turn: the turn just ended,
 				// or the CLI refused the input. It keeps its own turn,
 				// which starts next.
-				a.receipt = "未能加入当前 turn，消息仍按原顺序排队"
+				a.receipt = "未能加入本轮，消息仍按原顺序排队"
 			default:
 				a.receipt = receiptLabel(result.Mode)
-				a.sendErr = "没有加入当前 turn，消息仍在队列"
+				a.sendErr = "没有加入本轮，消息仍在队列"
 			}
 			a.refreshQueued(p.Key)
 			if a.win != nil {
@@ -966,7 +999,7 @@ func (a *App) stopTurn() {
 	}
 	turnID := a.runningTurnID(key)
 	if turnID == "" {
-		a.sendErr = "还没拿到当前 turn 的信息，请稍后再试"
+		a.sendErr = "正在获取本轮信息，请稍后再试"
 		return
 	}
 	queued := len(a.pendings(key))
@@ -981,13 +1014,16 @@ func (a *App) stopTurn() {
 		err := a.src.CancelTurn(ctx, key, turnID)
 		a.onMain(func() {
 			delete(a.stopping, key)
+			if a.selected != key {
+				return
+			}
 			switch {
 			case err != nil:
 				a.sendErr = "停止失败: " + err.Error()
 			case queued > 0:
-				a.receipt = "已停止；排队消息会继续发送"
+				a.receipt = "已停止本轮，排队消息会继续发送"
 			default:
-				a.receipt = "已停止当前 turn"
+				a.receipt = "已停止本轮"
 			}
 			if a.win != nil {
 				a.win.Invalidate()
@@ -1188,9 +1224,9 @@ func receiptLabel(mode string) string {
 	case "":
 		return ""
 	case "queued":
-		return "已排队，当前 turn 结束后运行"
+		return "已排队，本轮结束后运行"
 	case "steered":
-		return "已加入当前 turn"
+		return "已加入本轮"
 	case "started":
 		return "已开始"
 	case "done":
