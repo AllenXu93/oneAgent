@@ -70,3 +70,43 @@ func TestDriverPromptIsolation(t *testing.T) {
 		t.Fatal(link)
 	}
 }
+
+func TestCodexQuestionReplies(t *testing.T) {
+	const raw = `<send_user_message_question_reply>
+[{"questionItemId":"[\"request_user_input_async\",\"call_abc\",0]","question":"第一行\n第二行？","answer":"先比较 \"A\" 和 B\n再决定"},{"questionItemId":"[\"request_user_input_async\",\"call_abc\",1]","question":"本地模型？","answer":"选装"}]
+</send_user_message_question_reply>
+`
+	const want = "> 第一行\n> 第二行？\n\n先比较 \"A\" 和 B\n再决定\n\n> 本地模型？\n\n选装"
+	codec := Messages("codex")
+	for _, text := range []string{raw, strings.ReplaceAll(raw, `\"request_user_input_async\",\"call_abc\"`, `"request_user_input_async","call_abc"`)} {
+		p := codec.Decode(text, false)
+		if p.Text != want || codec.Encode(p) != text || Messages("claude").Encode(p) != want {
+			t.Fatalf("reply round trip: %q => %q", text, p.Text)
+		}
+		p.Text = "改为 C"
+		if codec.Encode(p) != p.Text {
+			t.Fatal("edit restored the original reply")
+		}
+		original := []MessagePart{{Type: "text", Text: text}}
+		body, _, _, parts := DecodePrompt("codex", "", original, nil)
+		if body != want || parts[0].Text != want || original[0].Text != text {
+			t.Fatal(body, parts)
+		}
+		if title := PromptTitle("codex", text); title != Title("先比较 \"A\" 和 B\n再决定") {
+			t.Fatal(title)
+		}
+	}
+	if got := Messages("claude").Decode(raw, false); got.Text != raw {
+		t.Fatal(got)
+	}
+	for _, text := range []string{"这是示例\n" + raw, raw + "还有正文", strings.Split(raw, "</")[0],
+		strings.Replace(raw, `"answer":"选装"`, `"answer":null`, 1),
+		strings.Replace(raw, `"answer":"选装"`, `"answer":["x"]`, 1),
+		strings.Replace(raw, `"answer":"选装"`, `"answer":"x"y"`, 1),
+		strings.Replace(raw, `"questionItemId"`, `"other"`, 1),
+	} {
+		if p := codec.Decode(text, false); p.Text != text {
+			t.Fatalf("changed partial or quoted reply: %q", p.Text)
+		}
+	}
+}

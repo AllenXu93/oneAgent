@@ -17,6 +17,7 @@ func Messages() message.Codec {
 	c.EncodeFiles = encode
 	c.DecodeFiles = decode
 	c.TitleText = titleText
+	c.DecodeReply = decodeReply
 	return c
 }
 
@@ -28,6 +29,9 @@ var requestHeaders = []string{"## My request:", "## My request for Codex:"}
 // The request still names the conversation even when decode preserves the
 // unfamiliar body verbatim.
 func titleText(text string) string {
+	if replies := questionReplies(text); len(replies) > 0 {
+		return replies[0].Answer
+	}
 	if HasFileHeader(text) {
 		offset := 0
 		for line := range strings.SplitAfterSeq(text, "\n") {
