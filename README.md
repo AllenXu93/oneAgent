@@ -19,16 +19,32 @@ Most third-party agent tools try to replace native CLIs or lock you into a singl
 5. **Cross-agent memory.** Capture project facts, personal preferences, verified fixes and time-bounded overrides across workspace and global scopes, then share and load them across different engines so every agent remembers your project conventions.
 6. **Lightweight SuperAgent assistant.** A built-in always-on assistant watches sessions across machines and follows up for you—ask what progressed today, track unfinished runs, monitor specific sessions and manage todos without hopping across windows and hosts.
 
+![Many agents, one task. Codex implements the fix, Claude Code reviews it, and you can approve tests on your phone and inspect each diff in the workspace.](docs/images/oneagent-overview-en.webp)
+
 ## Desktop, mobile and web
 
-The same retry fix across desktop and mobile. Desktop brings multi-machine sessions, workspaces, project files and an embedded terminal together; mobile lets you check results, handle approvals and send follow-ups on the go.
+### Mobile app
+
+Open the retry fix from your session list to review the code, check the test results and ask a follow-up question.
+
+<table align="center">
+  <tr>
+    <th align="center">Sessions across machines</th>
+    <th align="center">Conversation</th>
+  </tr>
+  <tr>
+    <td align="center"><a href="docs/images/oneagent-mobile-sessions.png"><img src="docs/images/oneagent-mobile-sessions.png" width="232" alt="Mobile list showing running sessions and requests waiting for input on a MacBook and a development server"></a></td>
+    <td align="center"><a href="docs/images/oneagent-mobile.png"><img src="docs/images/oneagent-mobile.png" width="232" alt="Mobile view of the Codex retry fix, three test results and the message composer"></a></td>
+  </tr>
+</table>
+
+### Desktop app
 
 <p align="center">
-  <img src="docs/images/oneagent-desktop.png" width="74%" alt="Desktop showing conversations across agents alongside a Codex reply with code and test results">
-  <img src="docs/images/oneagent-mobile.png" width="24%" alt="Mobile showing the same Codex session, test results and message composer">
+  <a href="docs/images/oneagent-desktop.png"><img src="docs/images/oneagent-desktop.png" width="680" alt="The same retry fix on desktop, with the session list on the left and code and test results on the right"></a>
 </p>
 
-*Rendered with demo data. The mobile view uses the mobile client's web preview.*
+*Select an image to see it at full size. Screenshots use demo data. The mobile images come from the mobile app’s web preview.*
 
 - **Desktop** ([app/desktop](app/desktop/README.md)): A native Go app built with `mygo`—no Electron or WebView—with fast startup and low footprint. Brings together multi-machine sessions, workspaces, memory management, file preview, an embedded terminal, usage/quota views and the built-in assistant.
 - **Mobile** ([mobile](mobile/README.md)): An Expo (React Native) client for iOS and Android connected via your self-hosted gateway for remote session creation, live follow-ups and push notifications.
