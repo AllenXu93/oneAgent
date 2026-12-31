@@ -27,13 +27,22 @@ oneAgent 运行在你自己的 macOS 或 Linux 机器上，无侵入连接本机
 
 在手机上找到「修复重试逻辑」这条会话，打开后就能查看代码、核对测试结果，接着追问。
 
-| 多机会话列表 | 会话详情 |
-| :---: | :---: |
-| [![手机端汇总 MacBook 和开发机上的会话，标出运行中和待回答的任务](docs/images/oneagent-mobile-sessions.png)](docs/images/oneagent-mobile-sessions.png) | [![手机端显示 Codex 修改的重试逻辑、三个测试结果和输入框](docs/images/oneagent-mobile.png)](docs/images/oneagent-mobile.png) |
+<table align="center">
+  <tr>
+    <th align="center">多机会话列表</th>
+    <th align="center">会话详情</th>
+  </tr>
+  <tr>
+    <td align="center"><a href="docs/images/oneagent-mobile-sessions.png"><img src="docs/images/oneagent-mobile-sessions.png" width="232" alt="手机端汇总 MacBook 和开发机上的会话，标出运行中和待回答的任务"></a></td>
+    <td align="center"><a href="docs/images/oneagent-mobile.png"><img src="docs/images/oneagent-mobile.png" width="232" alt="手机端显示 Codex 修改的重试逻辑、三个测试结果和输入框"></a></td>
+  </tr>
+</table>
 
 ### 桌面端
 
-[![桌面端打开同一条会话，左侧是多个 Agent 的会话列表，右侧是代码和测试结果](docs/images/oneagent-desktop.png)](docs/images/oneagent-desktop.png)
+<p align="center">
+  <a href="docs/images/oneagent-desktop.png"><img src="docs/images/oneagent-desktop.png" width="680" alt="桌面端打开同一条会话，左侧是多个 Agent 的会话列表，右侧是代码和测试结果"></a>
+</p>
 
 *点击图片可查看原图。截图使用演示数据，手机图来自移动客户端的 Web 预览。*
 

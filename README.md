@@ -27,13 +27,22 @@ Most third-party agent tools try to replace native CLIs or lock you into a singl
 
 Open the retry fix from your session list to review the code, check the test results and ask a follow-up question.
 
-| Sessions across machines | Conversation |
-| :---: | :---: |
-| [![Mobile list showing running sessions and requests waiting for input on a MacBook and a development server](docs/images/oneagent-mobile-sessions.png)](docs/images/oneagent-mobile-sessions.png) | [![Mobile view of the Codex retry fix, three test results and the message composer](docs/images/oneagent-mobile.png)](docs/images/oneagent-mobile.png) |
+<table align="center">
+  <tr>
+    <th align="center">Sessions across machines</th>
+    <th align="center">Conversation</th>
+  </tr>
+  <tr>
+    <td align="center"><a href="docs/images/oneagent-mobile-sessions.png"><img src="docs/images/oneagent-mobile-sessions.png" width="232" alt="Mobile list showing running sessions and requests waiting for input on a MacBook and a development server"></a></td>
+    <td align="center"><a href="docs/images/oneagent-mobile.png"><img src="docs/images/oneagent-mobile.png" width="232" alt="Mobile view of the Codex retry fix, three test results and the message composer"></a></td>
+  </tr>
+</table>
 
 ### Desktop app
 
-[![The same retry fix on desktop, with the session list on the left and code and test results on the right](docs/images/oneagent-desktop.png)](docs/images/oneagent-desktop.png)
+<p align="center">
+  <a href="docs/images/oneagent-desktop.png"><img src="docs/images/oneagent-desktop.png" width="680" alt="The same retry fix on desktop, with the session list on the left and code and test results on the right"></a>
+</p>
 
 *Select an image to see it at full size. Screenshots use demo data. The mobile images come from the mobile app’s web preview.*
 
