@@ -68,6 +68,9 @@ func (a *App) assistantMarkdown(c *ui.Context, st *assistantState, msg gatewayap
 	// Assistant answers may combine untrusted sources. No implicit local or network image loads.
 	options.LoadImage = nil
 	options.Block = nil
+	if strings.HasPrefix(msg.ID, "question/") {
+		userMarkdown(options)
+	}
 	open := options.OnLink
 	options.OnLink = func(dest string) {
 		if strings.HasPrefix(dest, assistantLinkPrefix) {

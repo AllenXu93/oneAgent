@@ -717,7 +717,9 @@ func (a *App) assistantChat(c *ui.Context, st *assistantState, name string, thre
 						return true
 					})
 					input.AutoFocus()
+					markdownButton := a.markdownTools(c, input, draft)
 					ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
+						markdownButton()
 						botPortrait(c, thread.Avatar, 18)
 						ui.Text(c, name).FontSize(12).FontWeight(600).TextColor(t.TextMuted).SingleLine()
 						if data.Local {
