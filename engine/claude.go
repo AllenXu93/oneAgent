@@ -289,7 +289,11 @@ func claudeArgs(req Request) []string {
 	if req.Interactive && !req.NoTools {
 		args = append(args, "--permission-mode", "default", "--permission-prompt-tool", "stdio")
 	} else {
-		args = append(args, "--permission-mode", "bypassPermissions", "--disallowedTools", "AskUserQuestion")
+		mode := "default"
+		if req.bypassPermissions() {
+			mode = "bypassPermissions"
+		}
+		args = append(args, "--permission-mode", mode, "--disallowedTools", "AskUserQuestion")
 	}
 	if req.Resume != "" {
 		args = append(args, "--resume", req.Resume)

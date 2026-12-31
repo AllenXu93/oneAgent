@@ -190,7 +190,7 @@ func (f *fakeReviewSource) Review(_ context.Context, p daemonapi.ReviewAction) (
 		}
 		return daemonapi.ReviewResult{Scope: &handoff.ReviewScope{
 			Group:   "ws-k8s",
-			Targets: []store.WorkspaceRef{{Machine: "mac", Key: "ws-k8s", Name: "k8s-manager"}},
+			Targets: []store.WorkspaceRef{{Machine: "mac", Key: "ws-k8s", Name: "demo-server"}},
 		}}, nil
 	case "publish":
 		return daemonapi.ReviewResult{Record: &handoff.Record{ID: "rec-linked-1"}}, nil
@@ -394,12 +394,12 @@ func TestHandoffOverviewFixedHeaderAndLinkedCreate(t *testing.T) {
 	now := time.Now()
 	origin := model.Session{
 		Key: "codex-source", Engine: "codex", Machine: "mac", NativeID: "source",
-		Title: "启动 Velero 最新前后端", CWD: "/repo/k8s-manager", Workspace: "k8s-manager", WorkspaceID: "ws-k8s",
+		Title: "启动 Velero 最新前后端", CWD: "/repo/demo-server", Workspace: "demo-server", WorkspaceID: "ws-k8s",
 		Model: "gpt-6.2-sol", Status: "completed", Updated: now,
 	}
 	child := model.Session{
 		Key: "agy-child", Engine: "agy", Machine: "mac", ManagedID: "review", NativeID: "agy-1",
-		Title: "Velero 代码审查与修复", CWD: "/repo/k8s-manager", Workspace: "k8s-manager", WorkspaceID: "ws-k8s",
+		Title: "Velero 代码审查与修复", CWD: "/repo/demo-server", Workspace: "demo-server", WorkspaceID: "ws-k8s",
 		Model: "gemini-4-neon-high", Status: "in_progress", Active: true, Updated: now,
 	}
 	base := newFakeSource(t)

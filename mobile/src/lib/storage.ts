@@ -4,9 +4,15 @@ import * as SecureStore from 'expo-secure-store'
 // The token is a credential, so it belongs in the Keychain, not in plain
 // AsyncStorage. The web fallback only exists so the router stays runnable in a
 // browser during development; the phone build never takes that branch.
+const webSecrets = new Map<string, string>()
+
 export async function readSecret(key: string, required = false): Promise<string | null> {
   try {
-    if (Platform.OS === 'web') return localStorage.getItem(key)
+    if (Platform.OS === 'web') {
+      // Never restore credentials persisted by earlier development previews.
+      try { localStorage.removeItem(key) } catch { /* storage unavailable */ }
+      return webSecrets.get(key) ?? null
+    }
     return await SecureStore.getItemAsync(key)
   } catch (error) {
     if (required) throw error
@@ -16,11 +22,7 @@ export async function readSecret(key: string, required = false): Promise<string 
 
 export async function writeSecret(key: string, value: string): Promise<void> {
   if (Platform.OS === 'web') {
-    try {
-      localStorage.setItem(key, value)
-    } catch {
-      // A private window can refuse storage; the in-memory session still works.
-    }
+    webSecrets.set(key, value)
     return
   }
   await SecureStore.setItemAsync(key, value)
@@ -28,8 +30,10 @@ export async function writeSecret(key: string, value: string): Promise<void> {
 
 export async function deleteSecret(key: string, required = false): Promise<void> {
   try {
-    if (Platform.OS === 'web') localStorage.removeItem(key)
-    else await SecureStore.deleteItemAsync(key)
+    if (Platform.OS === 'web') {
+      webSecrets.delete(key)
+      try { localStorage.removeItem(key) } catch { /* storage unavailable */ }
+    } else await SecureStore.deleteItemAsync(key)
   } catch (error) {
     if (required) throw error
   }

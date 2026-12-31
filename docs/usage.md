@@ -122,7 +122,7 @@ $ oneagent session wait 5b3bfe0b974a78a5b1ded047
 
 `--model` 和 `--effort` 可选，不写就用 CLI 的默认值。`--effort` 的档位是 `off minimal low medium high xhigh max`，CLI 不支持的档位就近映射；只有 `off` 不支持时直接报错。
 
-引擎可以是 `agy`、`claude`、`codex`、`grok`、`pi`。默认保留免审批运行策略。桌面新建对话时可开启[审批与问答](session-agent-actions.md)。
+引擎可以是 `agy`、`claude`、`codex`、`grok`、`pi`。默认不要求 CLI 跳过审批。Codex 非交互模式使用工作区写入沙箱，不能批准越界操作。其他引擎仍受原生权限和本机配置控制。桌面新建对话时可开启[审批与问答](session-agent-actions.md)。
 
 `--env NAME=VALUE` 给这个 session 的每一轮设置一个环境变量，可重复。它和进程自己的环境合并，同名时以它为准；`ONEAGENT_*`、`SENATE_*`、`SENTA_*` 和 `CLAUDECODE` 不会从本进程继承。值保存在 session 的元数据文件里，不出现在 `session show` 的 JSON 输出中：
 
@@ -750,7 +750,7 @@ oneagent session send --machine M S "继续"
 oneagent cli list --remote --machine M
 ```
 
-开启 `accept_commands` 后，能写这个数据库的人就能在这台机器上免审批运行 agent，默认关闭。数据库里存的是裁剪后的会话内容，可能含代码和密钥。
+开启 `accept_commands` 后，能写这个数据库的人就能在这台机器上启动 agent 并操作工作区，默认关闭。数据库里存的是裁剪后的会话内容，可能含代码和密钥。
 
 这一节没有贴输出：两台真实机器还没有验证过。Postgres 部分由 CI 覆盖。
 

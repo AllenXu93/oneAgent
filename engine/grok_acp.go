@@ -47,7 +47,7 @@ func startGrokACP(ctx context.Context, req Request, sink Sink) (*Turn, error) {
 	}
 	interactive := req.Interactive && !req.NoTools
 	args := []string{"--sandbox", "workspace", "agent", "--no-leader"}
-	if !interactive {
+	if req.bypassPermissions() {
 		args = append(args, "--always-approve")
 	}
 	if model := grokModel(req); model != "" {

@@ -20,6 +20,8 @@
 
 ---
 
+> **首次使用**　请先在本机运行。会话可能包含源码和密钥。远程连接请使用 HTTPS，并用 `oneagent serve token` 为每台设备分别生成令牌。仅在信任所有控制端时开启远程命令。详见[安全与执行权限](SECURITY.md)和[贡献指南](CONTRIBUTING.md)。
+
 ## 📌 项目价值与核心定位
 
 随着 **Claude Code**、**OpenAI Codex CLI**、**Google Antigravity (agy)**、**Pi** 和 **xAI Grok** 等自主 AI 编码工具的快速爆发，开发者和技术团队在日常工程实践中面临前所未有的**碎片化割裂与失控感**：

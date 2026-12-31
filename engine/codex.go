@@ -685,7 +685,10 @@ func (t *codexTurn) begin(ctx context.Context, rpc *rpcConn, req Request, noTool
 	if err := initializeCodex(ctx, rpc, req.Interactive && !t.compact && !req.NoTools); err != nil {
 		return err
 	}
-	params := map[string]any{"cwd": req.CWD, "approvalPolicy": "never", "sandbox": "danger-full-access"}
+	params := map[string]any{"cwd": req.CWD, "approvalPolicy": "never", "sandbox": "workspace-write"}
+	if req.bypassPermissions() && !t.compact {
+		params["sandbox"] = "danger-full-access"
+	}
 	if req.Interactive && !t.compact && !req.NoTools {
 		params["approvalPolicy"], params["sandbox"] = "on-request", "workspace-write"
 		params["approvalsReviewer"] = "user"
@@ -790,7 +793,7 @@ func (t *codexTurn) begin(ctx context.Context, rpc *rpcConn, req Request, noTool
 	thread := t.threadID
 	t.mu.Unlock()
 	turnParams := map[string]any{"threadId": thread, "input": codexInput(req.Prompt, req.Images), "cwd": req.CWD, "clientUserMessageId": messageID()}
-	if req.Interactive && !t.compact && !req.NoTools && len(req.AdditionalDirs) > 0 {
+	if !req.bypassPermissions() && !t.compact && !req.NoTools && len(req.AdditionalDirs) > 0 {
 		writableRoots := make([]string, 0, len(req.AdditionalDirs)+1)
 		seen := map[string]bool{}
 		addRoot := func(p string) {

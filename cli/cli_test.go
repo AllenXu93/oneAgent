@@ -386,7 +386,23 @@ func TestVersion(t *testing.T) {
 	}
 }
 
-func TestApprovalOnlyAcceptsBypass(t *testing.T) {
+func TestApprovalBypassIsLocalOnly(t *testing.T) {
+	h := newHarness(t)
+	for _, flag := range []string{"--machine=other", "--no-tools"} {
+		out, code := h.cli("new", "--engine", "claude", flag, "--approval=bypass", "--", "first")
+		if code == 0 || !strings.Contains(out, "requires a local session") {
+			t.Fatalf("unsafe combination %s: %s", flag, out)
+		}
+	}
+	out, code := h.cli("new", "--engine", "claude", "--bin", h.fake, "--approval=bypass", "--", "first")
+	var started sess.Session
+	if code != 0 || json.Unmarshal([]byte(out), &started) != nil || !started.UnsafeBypass {
+		t.Fatalf("explicit bypass: %s", out)
+	}
+	h.waitFor(started.ID, sess.StatusCompleted)
+}
+
+func TestApprovalRejectsUnknownMode(t *testing.T) {
 	h := newHarness(t)
 	if out, code := h.cli("new", "--engine", "claude", "--bin", h.fake, "--approval", "ask", "--", "x"); code == 0 {
 		t.Fatalf("approval accepted: %s", out)

@@ -5,3 +5,4 @@
 mygo_windows_*.syso
 
 /resources/darwin-*/assistant/
+/resources/darwin-*/LICENSE.oneAgent

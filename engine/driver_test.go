@@ -151,7 +151,7 @@ func TestCodexRequestFields(t *testing.T) {
 	if o := h.run(req); o.result.Err != nil {
 		t.Fatal(o.result.Err)
 	}
-	for _, want := range []string{`"developerInstructions":"be brief"`, `"type":"localImage"`, `"path":"/tmp/a.png"`, `"sandbox":"danger-full-access"`} {
+	for _, want := range []string{`"developerInstructions":"be brief"`, `"type":"localImage"`, `"path":"/tmp/a.png"`, `"sandbox":"workspace-write"`, `"approvalPolicy":"never"`} {
 		if !strings.Contains(h.logged(), want) {
 			t.Fatalf("missing %s in:\n%s", want, h.logged())
 		}
@@ -272,5 +272,34 @@ func TestCodexServiceTier(t *testing.T) {
 	req.ServiceTier = CodexFast
 	if err := Check(claude, req); !errors.Is(err, ErrUnsupported) {
 		t.Fatalf("non-codex tier err = %v, want ErrUnsupported", err)
+	}
+}
+
+func TestPermissionBypassRequiresExplicitLocalOptIn(t *testing.T) {
+	for _, tc := range []struct {
+		args func(Request) []string
+		flag string
+	}{
+		{claudeArgs, "bypassPermissions"}, {agyArgs, "--dangerously-skip-permissions"}, {grokArgs, "--always-approve"},
+	} {
+		for _, req := range []Request{{}, {UnsafeBypass: true}, {UnsafeBypass: true, Interactive: true}, {UnsafeBypass: true, NoTools: true}} {
+			got := slices.Contains(tc.args(req), tc.flag)
+			if want := req.UnsafeBypass && !req.Interactive && !req.NoTools; got != want {
+				t.Errorf("%s bypass=%v want %v", tc.flag, got, want)
+			}
+		}
+	}
+}
+
+func TestCodexExplicitBypass(t *testing.T) {
+	d, _ := Lookup("codex")
+	h := newHarness(t, d, "ok")
+	req := h.request(false)
+	req.UnsafeBypass = true
+	if o := h.run(req); o.result.Err != nil {
+		t.Fatal(o.result.Err)
+	}
+	if !strings.Contains(h.logged(), `"sandbox":"danger-full-access"`) {
+		t.Fatal("explicit local bypass was not applied")
 	}
 }

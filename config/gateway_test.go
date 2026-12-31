@@ -16,6 +16,7 @@ func TestCheckGateway(t *testing.T) {
 		{name: "default mode", cfg: Gateway{Tokens: phone}},
 		{name: "needs a token", cfg: Gateway{Mode: "tailnet"}, want: "at least one token"},
 		{name: "empty secret", cfg: Gateway{Tokens: map[string]GatewayToken{"phone": {}}}, want: "needs a secret"},
+		{name: "sample secret", cfg: Gateway{Tokens: map[string]GatewayToken{"phone": {Secret: "change-me", Control: true}}}, want: "needs a secret"},
 		{name: "unknown mode", cfg: Gateway{Mode: "lan", Tokens: phone}, want: "tailnet or public"},
 		{name: "public needs TLS", cfg: Gateway{Mode: "public", Tokens: phone}, want: "needs tls_cert"},
 		{name: "public TLS", cfg: Gateway{Mode: "public", Tokens: phone, TLSCert: "c.pem", TLSKey: "k.pem"}},

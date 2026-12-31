@@ -1,5 +1,4 @@
-// The gateway the phone talks to. It can be changed in Settings; this is only
-// the first value shown on a fresh install.
+// Never send a new user's credentials to a preconfigured host.
 export const DEFAULT_GATEWAY = ''
 
 function ipv4(host: string) {

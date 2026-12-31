@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs'
 import { registerHooks } from 'node:module'
 import test from 'node:test'
 import ts from 'typescript'
-import { secrets } from './fixtures/push.mjs'
+import { Platform, secrets } from './fixtures/push.mjs'
 import { api, codec } from '../src/lib/api.ts'
 import * as wire from '../../shared/session-wire.ts'
 
@@ -72,6 +72,35 @@ test.beforeEach(() => {
   secrets.clear()
   secrets.set('oneagent.gateway', original.gateway)
   secrets.set('oneagent.token', original.token)
+})
+
+test('fresh installs have no destination and never probe with a token alone', async t => {
+  secrets.clear()
+  const list = t.mock.method(api, 'list')
+  assert.equal(DEFAULT_GATEWAY, '')
+  assert.deepEqual(await readConnection(), { gateway: '', token: '' })
+  await assert.rejects(verifyConnection(DEFAULT_GATEWAY, 'mock-secret'), /HTTPS/)
+  assert.equal(list.mock.callCount(), 0)
+})
+
+test('web preview clears legacy credentials without storing new tokens in the browser', async t => {
+  const oldStorage = Object.getOwnPropertyDescriptor(globalThis, 'localStorage')
+  const removed = []
+  t.after(() => {
+    Platform.OS = 'android'
+    if (oldStorage) Object.defineProperty(globalThis, 'localStorage', oldStorage)
+    else delete globalThis.localStorage
+  })
+  Platform.OS = 'web'
+  Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: {
+    getItem: () => 'old-secret', setItem: () => assert.fail('persisted credential'), removeItem: key => removed.push(key),
+  } })
+  assert.equal((await readConnection()).token, '')
+  assert.ok(removed.includes('oneagent.token'))
+  await saveConnection(next)
+  assert.deepEqual(await readConnection(), next)
+  await forgetToken()
+  assert.equal((await readConnection()).token, '')
 })
 
 test('switching requires an explicit token and checks only the new pair before replacing the original', async t => {

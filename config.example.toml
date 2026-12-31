@@ -8,7 +8,7 @@ machine = "gpu-1"                  # defaults to the hostname
 # gateway certificate to the system roots.
 [upload]
 # url = "https://gateway.example.com:8443"
-# token = "change-me"
+# token = ""
 # ca = "/path/to/gateway.pem"
 # require_tls = true               # reject http:// URLs, use HTTPS and WSS
 # disable_compression = false      # auto-negotiate Zstd dictionary compression or legacy codecs
@@ -18,7 +18,7 @@ machine = "gpu-1"                  # defaults to the hostname
 # If omitted, configured [upload] credentials also carry live drafts.
 [live_drafts]
 # url = "https://gateway.example.com:8443"
-# token = "change-me"
+# token = ""
 # ca = "/path/to/gateway.pem"
 # require_tls = true               # reject http:// URLs, use HTTPS and WSS
 # disable_compression = false      # auto-negotiate Zstd dictionary compression or legacy codecs
@@ -49,7 +49,7 @@ accept_commands = false            # true lets anyone with database access start
 # phone does, instead of connecting to the shared database directly. url wins
 # over [database] when both are set.
 # url = "https://gateway.example.com:8443"
-# token = "change-me"
+# token = ""
 # ca = "/path/to/gateway.pem"
 # require_tls = true               # reject http:// URLs, use HTTPS and WSS
 # disable_compression = false      # auto-negotiate Zstd dictionary compression or legacy codecs
@@ -77,13 +77,15 @@ allow_machines = []                # empty = every machine in the shared databas
 # phone/desktop token and configure that owner on the socket service.
 # Never assign assistant_owner to an ingest or handoff token.
 
+# Run oneagent serve token separately for each device. Keep the output private.
+# Leave control off for read-only clients. Inspect uploaded sessions for sensitive data.
 # One token per device. Only control = true may send, create, cancel or archive.
 # ingest = true lets a daemon upload; machine binds it to one machine name.
 # [gateway.tokens]
-# phone = { secret = "change-me", control = true }
-# desktop = { secret = "change-me-too", control = true }
-# delegate = { secret = "use-a-separate-token", handoff_only = true }
-# macbook = { secret = "change-me-three", ingest = true, machine = "gpu-1" }
+# phone = { secret = "", control = false }
+# desktop = { secret = "", control = false }
+# delegate = { secret = "", handoff_only = true }
+# macbook = { secret = "", ingest = true, machine = "gpu-1" }
 
 
 # Ask the app for one-off Codex command and file approvals on new managed sessions.

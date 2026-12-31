@@ -24,10 +24,11 @@ tls_cert = ""                    # public 模式必需，或 trust_proxy = true
 tls_key = ""
 trust_proxy = false
 
-[gateway.tokens]                 # 每个设备一个令牌；control 才能改状态
-phone = { secret = "...", control = true }
-desktop = { secret = "...", control = true }
-macbook = { secret = "...", ingest = true, machine = "macbook" }
+[gateway.tokens]
+# 每台设备单独执行 oneagent serve token，把输出填入对应的 secret。只读设备请去掉 control = true。
+phone = { secret = "", control = true }
+desktop = { secret = "", control = true }
+macbook = { secret = "", ingest = true, machine = "macbook" }
 ```
 
 `public` 模式启动时校验 TLS 或 `trust_proxy`，避免误把无鉴权/明文端口暴露到公网。
@@ -136,7 +137,7 @@ ca = "/path/to/gateway.pem"                 # 可选：自签证书
 
 ```toml
 [gateway.tokens]
-macbook = { secret = "...", ingest = true, machine = "macbook" }
+macbook = { secret = "", ingest = true, machine = "macbook" }
 ```
 
 - `ingest` 令牌只能调用上表的 `/v1/ingest/*`，不能读会话或发消息；`control` 令牌不能上传。
@@ -167,7 +168,7 @@ oneagent serve --listen 127.0.0.1:8787
 npm --prefix web run dev       # http://localhost:5173/app/
 ```
 
-- 首次打开输入 `[gateway.tokens]` 里的令牌，存在 `localStorage`；退出即清除。
+- 网页端的令牌只保存在页面内存中，刷新、关闭页面或退出后需要重新登录。
 - 列表、详情和任务总览共用一个 WebSocket。后台暂停，回到前台自动重连。旧网关或连接不可用时，列表每 8 秒、详情每 4 秒通过 HTTP 刷新。超过 8 个会话的任务总览沿用 HTTP 刷新。
 - 对话/工具两个视图；agent 的 Markdown 先经 DOMPurify 再渲染，不信任模型输出。
 - PWA 安装和 Web Push 需要安全上下文：用 `tailscale serve --bg https / http://127.0.0.1:8787`（或公网 TLS），不要直接用 `http://100.x`。

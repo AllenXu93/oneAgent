@@ -10,6 +10,7 @@ import { ChevronDown, ChevronRight, Eye, EyeOff } from 'lucide-react-native'
 import { LaunchMark } from './LaunchMark'
 import { ApiError, errorMessage } from '@/lib/api'
 import { useAuth } from '@/lib/auth'
+import { normalizeGateway } from '@/lib/config'
 import { verifyConnection } from '@/lib/connection'
 import { useTheme } from '@/lib/theme'
 
@@ -117,10 +118,12 @@ export function GatewayForm({ mode, onConnected }: {
   const { c } = useTheme()
   const { gateway, signIn, changingConnection } = useAuth()
   const [gatewayDraft, setGatewayDraft] = useState(gateway)
+  const destination = normalizeGateway(gatewayDraft)
   const [tokenDraft, setTokenDraft] = useState('')
   const [showToken, setShowToken] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  const disabled = !destination || !tokenDraft.trim() || busy || changingConnection
   const tokenInput = useRef<ComponentRef<typeof TextInput>>(null)
   const active = useRef(false)
   const submitting = useRef(false)
@@ -137,7 +140,7 @@ export function GatewayForm({ mode, onConnected }: {
   }, [])
 
   async function connect() {
-    if (submitting.current || changingConnection) return
+    if (submitting.current || disabled) return
     submitting.current = true
     setBusy(true)
     setShowToken(false)
@@ -175,7 +178,7 @@ export function GatewayForm({ mode, onConnected }: {
               setTokenDraft('')
               setShowToken(false)
             }}
-            placeholder="https://gateway.example.com:8443"
+            placeholder="https://gateway.example.invalid:8443"
             placeholderTextColor={c.muted}
             autoCapitalize="none"
             autoCorrect={false}
@@ -218,7 +221,8 @@ export function GatewayForm({ mode, onConnected }: {
           </Pressable>
         </View>
         <Text style={[styles.hintText, { color: c.muted }]}>
-          {mode === 'login' ? '使用网关配置 [gateway.tokens] 中的 secret。'
+          {mode !== 'token' && destination ? `令牌将发送至 ${destination}，请核对地址。`
+            : mode === 'login' ? '请输入自己的 HTTPS 网关地址和设备令牌。'
             : mode === 'gateway' ? '请输入目标网关的令牌。验证通过后才会切换连接。'
               : '验证通过后才会替换当前令牌。'}
         </Text>
@@ -228,12 +232,12 @@ export function GatewayForm({ mode, onConnected }: {
 
       <Pressable
         onPress={() => void connect()}
-        disabled={busy || changingConnection}
+        disabled={disabled}
         accessibilityRole="button"
-        accessibilityState={{ busy, disabled: busy || changingConnection }}
+        accessibilityState={{ busy, disabled }}
         style={({ pressed }) => [
           styles.primary,
-          { backgroundColor: c.accent, opacity: pressed || busy ? 0.82 : 1 },
+          { backgroundColor: c.accent, opacity: disabled ? 0.55 : pressed ? 0.82 : 1 },
         ]}
       >
         {busy ? <ActivityIndicator size="small" color={c.accentText} /> : null}

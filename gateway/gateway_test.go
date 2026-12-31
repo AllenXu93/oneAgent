@@ -741,3 +741,10 @@ func TestWorkspaceDirectoriesDispatchToTheOwningMachine(t *testing.T) {
 		t.Fatalf("empty paths: got %d, want 400", rec.Code)
 	}
 }
+
+func TestNewRejectsExampleCredential(t *testing.T) {
+	_, err := New(Options{Store: memstore.New(), Tokens: map[string]Token{"phone": {Secret: "change-me", Control: true}}})
+	if err == nil || strings.Contains(err.Error(), "change-me") {
+		t.Fatal("gateway must reject a sample secret without echoing it")
+	}
+}

@@ -158,7 +158,7 @@ preview 是**每条消息**的上限，不是整段输出的上限：
 7. **`session list` 的 NAME 默认为空。** 已改：没传 `--name` 时用首条 prompt 生成 `title`，列表第一列显示 name，其次 title。
 8. **没有删除/清理命令。** `~/.local/state/oneagent` 只增不减。建议加 `session rm`（或 `prune --older`）。
 9. **`cli models claude` 的 EFFORTS 整列为空。** 该来源没有 effort 数据，建议整列省略。
-10. **`--approval bypass` 是唯一值且为默认值。** 属于预留参数，建议在帮助里标注“预留”。
+10. 默认使用 `--approval default`。只有本机显式选择 `--approval bypass` 才请求跳过权限。
 11. **时间格式不一致。** `read`/`list` 本地时间不带年份，`show` 用 UTC ISO。建议统一到本地时间（或在 `--json` 里保留 ISO）。
 
 ## 7. 已确认

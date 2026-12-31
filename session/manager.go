@@ -130,6 +130,8 @@ type SessionSettings struct {
 	WorkspaceRules *string `json:"workspace_rules,omitempty"`
 	NoTools        bool    `json:"no_tools,omitempty"`
 	Interactive    bool    `json:"interactive,omitempty"`
+	// UnsafeBypass is opt-in for a local CLI session. Remote commands have no such field.
+	UnsafeBypass bool `json:"unsafe_bypass,omitempty"`
 	// ToolTimeout gives the CLI's own tools a default timeout, where its driver knows a
 	// way to set one. Zero leaves the CLI's default alone.
 	ToolTimeout time.Duration `json:"tool_timeout,omitempty"`

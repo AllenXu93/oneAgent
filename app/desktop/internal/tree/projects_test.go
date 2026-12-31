@@ -211,16 +211,16 @@ func TestProjectDirectoryOverlapKeepsOrdinarySessionsAndDistinctProjects(t *test
 // folder. Other sessions ran in that folder too, and the sidebar showed one
 // folder inside the folder of the same name.
 func TestProjectNamedAfterItsDirectoryKeepsOneRow(t *testing.T) {
-	const dir = "/Users/a/repo/ankhorage"
+	const dir = "/Users/a/repo/demo-repo"
 	codex := projectSession("codex", "p1", dir)
-	codex.ProjectName, codex.ProjectPath = "ankhorage", dir
+	codex.ProjectName, codex.ProjectPath = "demo-repo", dir
 	claude := agentSession("claude", "", "mac", dir)
 	claude.Engine = "claude"
 	for _, mode := range []Mode{ByLocal, ByDirectory, ByActivity} {
 		t.Run(fmt.Sprint(mode), func(t *testing.T) {
 			roots := Build([]model.Session{codex, claude}, mode)
 			groups := projectGroups(roots)
-			if len(groups) != 1 || groups[0].Name != "ankhorage" ||
+			if len(groups) != 1 || groups[0].Name != "demo-repo" ||
 				groups[0].Count != 2 || len(groups[0].Children) != 2 {
 				t.Fatalf("project row was nested inside a folder of its own name: %+v", roots)
 			}

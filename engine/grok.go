@@ -73,10 +73,13 @@ func (grokDriver) ToolKind(tool string) string {
 }
 
 // grokArgs is the headless invocation. The prompt is added by Start: a file when
-// the turn has a private directory, otherwise -p. Approvals are skipped, matching
-// the other engines; the CLI's own sandbox stays on the workspace profile.
+// the turn has a private directory, otherwise -p. The CLI's
+// own sandbox stays on the workspace profile even when explicitly bypassing approvals.
 func grokArgs(req Request) []string {
-	args := []string{"--output-format", "streaming-json", "--always-approve", "--sandbox", "workspace"}
+	args := []string{"--output-format", "streaming-json", "--sandbox", "workspace"}
+	if req.bypassPermissions() {
+		args = append(args, "--always-approve")
+	}
 	if req.CWD != "" {
 		args = append(args, "--cwd", req.CWD)
 	}

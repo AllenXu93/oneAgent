@@ -6,6 +6,7 @@ cd "$(dirname "$0")/../agent-bot"
 os=$1
 arch=$2
 dest=$3
+case "$dest" in /*) ;; *) dest="$PWD/$dest";; esac
 case "$arch" in amd64) arch=x64;; esac
 case "$os-$arch" in
  darwin-arm64) sum=a1a54f46a750d2523d628d924aab61758a51c9dad3e0238beb14141be9615dd3;;
@@ -26,7 +27,7 @@ if [ ! -f "$archive" ]; then
  mv "$tmp/node.tar.gz" "$archive"
 fi
 printf '%s  %s\n' "$sum" "$archive" | shasum -a 256 -c -
-tar -xzf "$archive" -C "$tmp" "$name/bin/node"
+tar -xzf "$archive" -C "$tmp" "$name/bin/node" "$name/LICENSE"
 # Build from the lockfile in isolation. Never include user config or a database.
 cp package*.json "$tmp/"
 cp -R src skills "$tmp/"
@@ -34,8 +35,10 @@ cp -R src skills "$tmp/"
 out="$dest/assistant"
 mkdir -p "$out/src" "$out/skills/oneagent"
 cp skills/oneagent/SKILL.md "$out/skills/oneagent/"
-"$tmp/node_modules/.bin/esbuild" "$tmp/src/main.js" --bundle --platform=node --format=esm --target=node24 \
+(cd "$tmp" && node_modules/.bin/esbuild src/main.js --metafile=inputs.json --bundle --platform=node --format=esm --target=node24 \
  '--banner:js=import { createRequire as bundleRequire } from "node:module";const require=bundleRequire(import.meta.url);' \
- --outfile="$out/src/main.mjs"
+ --outfile="$out/src/main.mjs")
+cp "$tmp/$name/LICENSE" "$out/LICENSE.node"
+node ../desktop/assistant-notices.mjs "$tmp" "$out/THIRD_PARTY_NOTICES.txt"
 install -m755 "$tmp/$name/bin/node" "$out/node"
 printf '%s\n' "assistant.v1 $version $os-$arch" > "$out/version"

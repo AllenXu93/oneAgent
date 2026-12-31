@@ -41,6 +41,7 @@ func (s SessionSettings) request(req engine.Request) engine.Request {
 	req.Model, req.Effort = s.Model, s.Effort
 	req.SystemPrompt, req.NoTools = s.SystemPrompt, s.NoTools
 	req.Interactive = s.Interactive
+	req.UnsafeBypass = s.UnsafeBypass
 	if s.WorkspaceRules != nil {
 		req.WorkspaceRules = *s.WorkspaceRules
 	}

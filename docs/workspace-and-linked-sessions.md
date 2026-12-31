@@ -36,12 +36,12 @@
 
 ```text
 ┌────────────────────────────────────────────────────────────────────┐
-│ 启动 Velero 最新前后端                         [● 1 个会话运行中]    │  <- 固定显示主任务头部
-│ k8s-manager · ~/go/src/k8s-manager · main                          │
+│ 启动演示服务                         [● 1 个会话运行中]    │  <- 固定显示主任务头部
+│ demo-server · ~/go/src/demo-server · main                          │
 ├────────────────────────────────────────────────────────────────────┤
 │ 任务总览   [发给 Agy · Velero 代码审查 ▾]      [＋ 新建关联会话]     │  <- 「发给」只切底部输入框
 ├────────────────────────────────────────────────────────────────────┤
-│  ── Codex · 启动 Velero 最新前后端 ───────────────────────────────  │
+│  ── Codex · 启动演示服务 ───────────────────────────────  │
 │  ...（各成员按顺序聚合展示，点击侧栏子项可单独打开单聊）             │
 │  ── Agy · Velero 代码审查与修复 ──────────────────────────────────  │
 │  ...                                                               │
@@ -122,12 +122,12 @@ daemon 优先采用网关下发的非空上下文。本机操作或旧网关省�
 
 ```text
 [oneAgent Task Group]
-workspace: k8s-manager (/Users/alexx/go/src/k8s-manager)
-additional_dirs: /Users/alexx/go/src/velero-lab
+workspace: demo-server (/Users/alexx/go/src/demo-server)
+additional_dirs: /Users/alexx/go/src/demo-client
 current_session: demo-laptop:agy:demo-001
 peers:
-- id=demo-laptop:codex:demo-002 cli=codex model=gpt-6.2-sol status=completed last_turn=5 title="启动 Velero 最新前后端"
-- id=demo-laptop:claude:7f3a... cli=claude model=opus-4.6 status=in_progress last_turn=2 title="核对回滚边界"
+- id=demo-laptop:codex:demo-002 cli=codex model=gpt-6.2-sol status=completed last_turn=5 title="启动演示服务"
+- id=demo-laptop:claude:demo-003 cli=claude model=opus-4.6 status=in_progress last_turn=2 title="核对回滚边界"
 hint: 当用户提到其他 Agent 的分析或建议时，可用 `oneagent session read --chat <id>` 按需读取对应会话原文。
 ```
 

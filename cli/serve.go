@@ -19,6 +19,7 @@ import (
 	"github.com/AllenXu93/oneAgent/config"
 	"github.com/AllenXu93/oneAgent/gateway"
 	"github.com/AllenXu93/oneAgent/handoff"
+	"github.com/AllenXu93/oneAgent/internal/gatewaytoken"
 	"github.com/AllenXu93/oneAgent/store"
 	"github.com/AllenXu93/oneAgent/store/coordinator"
 )
@@ -154,6 +155,14 @@ func serveCommand(opts *options) *cobra.Command {
 			}
 		},
 	}
+	cmd.AddCommand(&cobra.Command{
+		Use: "token", Short: "generate one random device secret for [gateway.tokens]",
+		Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			_, err := fmt.Fprintln(cmd.OutOrStdout(), gatewaytoken.Generate())
+			return err
+		},
+	})
 	cmd.Flags().StringVar(&listen, "listen", "", "address to listen on (overrides [gateway].listen)")
 	return cmd
 }

@@ -7,9 +7,10 @@
   import SessionList from './lib/SessionList.svelte'
   import SessionView from './lib/SessionView.svelte'
 
-  const TOKEN_KEY = 'oneagent.token'
-
-  let token = $state(localStorage.getItem(TOKEN_KEY) ?? '')
+  // Remove credentials persisted by older builds, even before first login.
+  // Browser privacy settings can deny access to storage entirely.
+  try { localStorage.removeItem('oneagent.token') } catch { /* storage unavailable */ }
+  let token = $state('')
   let feed = $state.raw<GatewayFeed>()
   let listSequence = 0
   $effect(() => {
@@ -122,14 +123,12 @@
     const value = tokenDraft.trim()
     if (!value) return
     token = value
-    localStorage.setItem(TOKEN_KEY, value)
     tokenDraft = ''
   }
 
   function signOut() {
     linked = null
     token = ''
-    localStorage.removeItem(TOKEN_KEY)
     sessions = []
     hashRef = null
     taskAnchor = null
@@ -180,14 +179,14 @@
     >
       <input
         type="password"
-        autocomplete="current-password"
+        autocomplete="off"
         placeholder="网关令牌"
         bind:value={tokenDraft}
       />
       <button type="submit" disabled={!tokenDraft.trim()}>连接</button>
     </form>
     {#if error}<p class="error">{error}</p>{/if}
-    <p class="foot">令牌在网关的 [gateway.tokens] 里配置</p>
+    <p class="foot">使用网关 [gateway.tokens] 中的令牌。刷新或关闭页面后需重新连接。</p>
   </main>
 {:else}
   <div class="shell">

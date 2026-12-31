@@ -336,10 +336,11 @@ test('gateway editing starts with a blank, masked credential even with an existi
   const { GatewayForm } = component('components/GatewayLogin.tsx', {
     ...surfaces,
     './LaunchMark': {}, 'expo-router': {}, 'react-native-safe-area-context': {}, '@/lib/api': {}, '@/lib/connection': {},
+    '@/lib/config': require('../src/lib/config.ts'),
     '@/lib/auth': { useAuth: () => ({ gateway: 'https://demo.invalid', token: 'old-bearer' }) },
   })
   const form = renderToStaticMarkup(createElement(GatewayForm, { mode: 'gateway' }))
-  assert.match(form, /demo\.invalid/)
+  assert.match(form, /令牌将发送至 https:\/\/demo\.invalid/)
   assert.match(form, /type="password"/)
   assert.doesNotMatch(form, /old-bearer/)
 })

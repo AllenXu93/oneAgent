@@ -149,7 +149,7 @@ func TestNewChatToolbarFitsOneLineWhenThereIsSpace(t *testing.T) {
 		Models: []string{"gemini-4-neon-medium"}, Efforts: []string{"medium"},
 	}}
 	app := New(src)
-	app.setWorkspaces([]source.Workspace{{Name: "k8s-manager", Path: worktree}})
+	app.setWorkspaces([]source.Workspace{{Name: "demo-server", Path: worktree}})
 	app.openNewChat(worktree)
 	app.newChat.Model = "gemini-4-neon-medium"
 
@@ -157,7 +157,7 @@ func TestNewChatToolbarFitsOneLineWhenThereIsSpace(t *testing.T) {
 		view := ui.NewTester(app.View, width, 800)
 		assertNewChatToolbarLayout(t, view, width, width == 1512,
 			"CLI · Antigravity", "gemini-4-neon-medium",
-			"环境 · 本机", "k8s-manager", "推理 · 默认", "共用目录")
+			"环境 · 本机", "demo-server", "推理 · 默认", "共用目录")
 	}
 }
 
@@ -166,8 +166,8 @@ func TestGlobalNewChatSelectsRemoteWorkspaceAndRetainsDraftOffline(t *testing.T)
 	app := New(fs)
 	app.machines = []model.Machine{{Name: "macbook", Local: true, Online: true}, {Name: "demo-cloud", Online: true}}
 	app.setWorkspaceGroups([]source.WorkspaceGroup{{
-		ID: "cloud", Name: "腾讯云工作区",
-		Members: []store.WorkspaceRef{{Machine: "demo-cloud", Key: "remote-ws", Name: "腾讯云工作区", Path: "/srv/workspace"}},
+		ID: "cloud", Name: "演示工作区",
+		Members: []store.WorkspaceRef{{Machine: "demo-cloud", Key: "remote-ws", Name: "演示工作区", Path: "/srv/workspace"}},
 	}})
 	app.openNewChat("")
 	app.newChat.Draft = "仅在云端运行"
@@ -179,7 +179,7 @@ func TestGlobalNewChatSelectsRemoteWorkspaceAndRetainsDraftOffline(t *testing.T)
 	}
 	view := ui.NewTester(app.View, 1040, 800)
 	view.Frame()
-	for _, label := range []string{"选择工作区", "腾讯云工作区"} {
+	for _, label := range []string{"选择工作区", "演示工作区"} {
 		if err := view.Click(label); err != nil {
 			t.Fatal(err)
 		}
@@ -196,7 +196,7 @@ func TestGlobalNewChatSelectsRemoteWorkspaceAndRetainsDraftOffline(t *testing.T)
 		}
 		assertNewChatToolbarLayout(t, tester, width, width == 1512,
 			"CLI · Claude", model,
-			"环境 · demo-cloud", "腾讯云工作区", "推理 · 默认")
+			"环境 · demo-cloud", "演示工作区", "推理 · 默认")
 	}
 	app.machines[1].Online = false
 	if app.createSession() || !strings.Contains(nc.Err, "离线") || nc.Draft != "仅在云端运行" {

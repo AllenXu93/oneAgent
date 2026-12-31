@@ -6,3 +6,26 @@
 web/node_modules/
 gateway/webdist/*
 !gateway/webdist/.keep
+
+# Local credentials, state and build diagnostics
+.env
+.env.*
+!.env.example
+!.env.*.example
+config.toml
+*.db
+*.db-*
+*.sqlite
+*.sqlite-*
+*.sqlite3
+*.sqlite3-*
+*.key
+*.pem
+*.p12
+*.pfx
+*.jks
+*.keystore
+*.mobileprovision
+*.log
+*.log.*
+.DS_Store

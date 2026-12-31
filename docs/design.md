@@ -121,7 +121,7 @@ worker 这份不能由 collector 替代，因为它记录的是采集拿不到�
 
 ## 4.3 安全
 
-- 开启 `[remote] accept_commands` 后，能写数据库的人就能在这台机器上免审批运行 agent。默认关闭。跨机器命令只接受结构化字段，不能指定二进制或任意参数。
+- 开启 `[remote] accept_commands` 后，能写数据库的人就能在这台机器上启动 agent 并操作工作区。默认关闭。跨机器命令只接受结构化字段，不能指定二进制或任意参数。
 - 数据库里是完整的会话内容，可能含代码和密钥。
 - 配置文件里的数据库账号，同一用户下运行的 agent 也读得到。环境变量 `ONEAGENT_*` 不会传给 agent，文件做不到这一点。
 - `--env` 的值写在 session 的 `metadata.json` 里（目录 0700、文件 0600），和消费者同一用户即可读；CLI 的输出和 `--json` 不回显这些值。
@@ -132,7 +132,7 @@ worker 这份不能由 collector 替代，因为它记录的是采集拿不到�
 
 ```sh
 new --engine claude|codex|agy [--cwd DIR] [--model M] [--effort E] [--env K=V]... [--resume ID [--force]]
-    [--name NAME] [--bin PATH] [--approval bypass] (TEXT | --prompt-file PATH)
+    [--name NAME] [--bin PATH] [--approval default|bypass] (TEXT | --prompt-file PATH)
 session list
 session show S
 session read [--after CURSOR] [--chat|--full|--raw] [--limit N] S

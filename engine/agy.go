@@ -101,7 +101,7 @@ func agyArgs(req Request) []string {
 	args := []string{"--print", prompt, "--output-format", "stream-json"}
 	if req.NoTools {
 		args = append(args, "--agent", agyAgentName(req.SystemPrompt), "--disable-slash-commands")
-	} else {
+	} else if req.bypassPermissions() {
 		args = append(args, "--mode", "accept-edits", "--dangerously-skip-permissions")
 	}
 	if req.Resume != "" {

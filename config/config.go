@@ -9,6 +9,8 @@ import (
 	"strings"
 
 	"github.com/BurntSushi/toml"
+
+	"github.com/AllenXu93/oneAgent/internal/gatewaytoken"
 )
 
 // Config is ~/.config/oneagent/config.toml. A missing file means all defaults.
@@ -131,8 +133,8 @@ func (c Config) CheckGateway() error {
 		return errors.New("config: [gateway] needs at least one token under [gateway.tokens]")
 	}
 	for name, token := range c.Gateway.Tokens {
-		if token.Secret == "" {
-			return fmt.Errorf("config: [gateway.tokens].%s needs a secret", name)
+		if !gatewaytoken.Valid(token.Secret) {
+			return fmt.Errorf("config: [gateway.tokens].%s needs a secret unique to the device (run oneagent serve token)", name)
 		}
 	}
 	if c.Gateway.Mode == "public" && (c.Gateway.TLSCert == "" || c.Gateway.TLSKey == "") && !c.Gateway.TrustProxy {

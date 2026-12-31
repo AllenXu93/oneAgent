@@ -31,8 +31,15 @@ func newCommand(opts *options) *cobra.Command {
 		Args:  cobra.ArbitraryArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			stdout, stderr := cmd.OutOrStdout(), cmd.ErrOrStderr()
-			if approval != "bypass" {
-				return fmt.Errorf("approval mode %q is not supported; only bypass is available", approval)
+			switch approval {
+			case "default":
+			case "bypass":
+				if machine != "" || params.Settings.NoTools {
+					return errors.New("--approval bypass requires a local session with tools")
+				}
+				params.Settings.UnsafeBypass = true
+			default:
+				return fmt.Errorf("unsupported approval mode %q (default or bypass)", approval)
 			}
 			// Choosing a point implies the fork it belongs to.
 			params.Fork = params.Fork || params.ForkAt != ""
@@ -148,7 +155,7 @@ func newCommand(opts *options) *cobra.Command {
 	flags.StringVar(&params.ForkAt, "fork-at", "", "branch at this point instead of the end: a native message ID, or a turn of the resumed session (claude; implies --fork)")
 	flags.StringVar(&params.Name, "name", "", "name; also shown in the CLI itself (claude, pi)")
 	flags.StringVar(&params.Bin, "bin", "", "CLI binary (default: the CLI on PATH)")
-	flags.StringVar(&approval, "approval", "bypass", "reserved; bypass is the only mode")
+	flags.StringVar(&approval, "approval", "default", "default or bypass (unsafe: skip permissions for this local session, including later turns)")
 	flags.StringVar(&promptFile, "prompt-file", "", "file with the task text")
 	flags.StringVar(&from, "from", "", "open with the conversation of this session (ID or engine:native_id)")
 	flags.StringVar(&machine, "machine", "", "run on that machine's daemon")

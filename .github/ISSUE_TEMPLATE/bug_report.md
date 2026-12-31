@@ -6,6 +6,8 @@ labels: ["bug"]
 assignees: ''
 ---
 
+For security issues, follow [SECURITY.md](../../security/policy). Do not post secrets, real conversations or raw logs.
+
 **Describe the bug**
 A clear and concise description of what the bug is.
 
@@ -27,7 +29,7 @@ A clear and concise description of what you expected to happen.
 
 **Logs & Output**
 ```
-Paste terminal output, daemon.log, or worker.log here
+Include only the smallest relevant excerpt with all identifying data removed.
 ```
 
 **Additional context**

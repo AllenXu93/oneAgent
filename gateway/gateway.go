@@ -23,6 +23,7 @@ import (
 	"github.com/AllenXu93/oneAgent/fleet"
 	"github.com/AllenXu93/oneAgent/gatewayhttp"
 	"github.com/AllenXu93/oneAgent/handoff"
+	"github.com/AllenXu93/oneAgent/internal/gatewaytoken"
 	"github.com/AllenXu93/oneAgent/store"
 )
 
@@ -104,8 +105,8 @@ func New(opts Options) (*Gateway, error) {
 		return nil, errors.New("gateway: at least one token is required")
 	}
 	for name, token := range opts.Tokens {
-		if name == "" || token.Secret == "" {
-			return nil, fmt.Errorf("gateway: token %q has no secret", name)
+		if name == "" || !gatewaytoken.Valid(token.Secret) {
+			return nil, fmt.Errorf("gateway: token %q needs a valid per-device secret", name)
 		}
 	}
 	if opts.Mode == "" {

@@ -257,8 +257,9 @@ type Request struct {
 	// Deltas asks the driver to report incremental text before each complete message.
 	// Deltas go only to Sink, never into a transcript, and share a StreamID with the
 	// complete event. A driver that cannot stream simply reports the complete events.
-	Deltas      bool
-	Interactive bool // route native approval and user-input requests to the session owner
+	Deltas       bool
+	UnsafeBypass bool // explicit local opt-in, never overrides no-tools or interactive mode
+	Interactive  bool // route native approval and user-input requests to the session owner
 }
 
 // Sink receives a running turn's output. Unset callbacks are skipped.
@@ -720,4 +721,9 @@ func degradeRequest(req Request, caps Capabilities) Request {
 		req.Images = nil
 	}
 	return req
+}
+
+// Explicit restrictions take precedence over a session's local opt-in.
+func (req Request) bypassPermissions() bool {
+	return req.UnsafeBypass && !req.Interactive && !req.NoTools
 }

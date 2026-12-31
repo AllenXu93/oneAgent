@@ -5,9 +5,43 @@ on:
   pull_request:
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
+  secrets:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Scan committed history for credentials
+        shell: bash
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -fsSL --retry 3 https://github.com/gitleaks/gitleaks/releases/download/v8.24.3/gitleaks_8.24.3_linux_x64.tar.gz -o scan.tar.gz
+          echo "9991e0b2903da4c8f6122b5c3186448b927a5da4deef1fe45271c3793f4ee29c  scan.tar.gz" | sha256sum -c -
+          tar -xzf scan.tar.gz gitleaks
+          cd "$GITHUB_WORKSPACE"
+          "$RUNNER_TEMP/gitleaks" git --redact=100 --log-opts="--all --full-history -m" .
+
+  mobile:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: mobile/package-lock.json
+      - working-directory: mobile
+        run: |
+          npm ci --ignore-scripts
+          npm run typecheck
+          npm test
+
   test:
     strategy:
       fail-fast: false
@@ -16,43 +50,31 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
       - name: Vet and test
         shell: bash
         run: |
-          go vet ./... 2>&1 | tee "$RUNNER_TEMP/check.log"
-          go test -race -count=1 -timeout 5m ./... 2>&1 | tee -a "$RUNNER_TEMP/check.log"
+          go vet ./...
+          go test -race -count=1 -timeout 5m ./...
       # Package engine must build on Windows, where it runs in attached mode.
       - name: Vet and build engine for Windows
         shell: bash
         env:
           GOOS: windows
         run: |
-          go vet ./engine/ 2>&1 | tee -a "$RUNNER_TEMP/check.log"
-          go build ./engine/ 2>&1 | tee -a "$RUNNER_TEMP/check.log"
-      # The log goes to a branch so it can be read with git alone. Pushes made with
-      # GITHUB_TOKEN do not start another workflow run.
-      - name: Publish log
-        if: always() && github.event_name == 'push'
-        shell: bash
-        env:
-          JOB_STATUS: ${{ job.status }}
-        run: |
-          git config user.name ci
-          git config user.email ci@users.noreply.github.com
-          git checkout -q --orphan "ci-log-${{ matrix.os }}"
-          git rm -rfq .
-          cp "$RUNNER_TEMP/check.log" check.log
-          git add check.log
-          git commit -qm "$GITHUB_SHA $JOB_STATUS"
-          git push -qf origin HEAD
+          go vet ./engine/
+          go build ./engine/
 
   web:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: 24
@@ -63,6 +85,7 @@ jobs:
         run: |
           npm ci
           npm run check
+          npm test
           npm run build
 
   postgres:
@@ -77,6 +100,8 @@ jobs:
           --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 10
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
@@ -85,18 +110,4 @@ jobs:
         env:
           ONEAGENT_TEST_DATABASE_URL: postgres://postgres:test@localhost:5432/postgres?sslmode=disable
         run: |
-          go test -p 1 -race -count=1 -timeout 5m -v -run 'TestCollect|TestSync|TestReplaced|TestDirty|TestRunOnAnother|TestRemote' ./... 2>&1 | tee "$RUNNER_TEMP/check.log"
-      - name: Publish log
-        if: always() && github.event_name == 'push'
-        shell: bash
-        env:
-          JOB_STATUS: ${{ job.status }}
-        run: |
-          git config user.name ci
-          git config user.email ci@users.noreply.github.com
-          git checkout -q --orphan ci-log-postgres
-          git rm -rfq .
-          cp "$RUNNER_TEMP/check.log" check.log
-          git add check.log
-          git commit -qm "$GITHUB_SHA $JOB_STATUS"
-          git push -qf origin HEAD
+          go test -p 1 -race -count=1 -timeout 5m -v -run 'TestCollect|TestSync|TestReplaced|TestDirty|TestRunOnAnother|TestRemote' ./...

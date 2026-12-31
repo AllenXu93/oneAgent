@@ -97,7 +97,7 @@ func startAgyACP(ctx context.Context, req Request, sink Sink) (*Turn, error) {
 	dirReq.WorkspaceRules, dirReq.RuntimeContext = "", ""
 	interactive := req.Interactive && !req.NoTools
 	args := []string{"acp"}
-	if !interactive {
+	if req.bypassPermissions() {
 		args = append(args, "--dangerously-skip-permissions")
 	}
 	if req.NoTools {
@@ -266,7 +266,7 @@ func (t *agyACPTurn) begin(ctx context.Context, rpc *rpcConn) error {
 	options := opened.Options
 	resolved := opened.Models.Current
 	mode := "accept-edits"
-	if req.NoTools || req.Interactive {
+	if !req.bypassPermissions() {
 		mode = ""
 	}
 	for _, setting := range []struct{ id, value string }{

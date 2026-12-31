@@ -33,8 +33,8 @@ func TestByDirectoryKeepsTheAbsolutePath(t *testing.T) {
 func TestByDirectoryCompressesSingleChildChains(t *testing.T) {
 	now := time.Now()
 	sessions := []model.Session{
-		session("a", "/Users/alexx/gowork/src/github.com/allenXu93/oneAgent", "oneAgent", now),
-		session("b", "/Users/alexx/gowork/src/github.com/allenXu93/oneAgent/docs", "oneAgent", now.Add(-time.Hour)),
+		session("a", "/Users/alexx/gowork/src/github.com/example/oneAgent", "oneAgent", now),
+		session("b", "/Users/alexx/gowork/src/github.com/example/oneAgent/docs", "oneAgent", now.Add(-time.Hour)),
 		session("c", "/Users/alexx/notes", "notes", now.Add(-2*time.Hour)),
 	}
 	roots := Build(sessions, ByDirectory)
@@ -54,7 +54,7 @@ func TestByDirectoryCompressesSingleChildChains(t *testing.T) {
 
 	// The chain from gowork down to the directory with sessions has one
 	// child at each step, so it reads as one row.
-	oneAgent := find(admin, "gowork/src/github.com/allenXu93/oneAgent")
+	oneAgent := find(admin, "gowork/src/github.com/example/oneAgent")
 	if oneAgent == nil {
 		t.Fatalf("missing compressed oneAgent node in %s", names(admin.Children))
 	}
@@ -271,12 +271,12 @@ func TestCollectedRowsJoinTheirRegisteredWorkspace(t *testing.T) {
 	remote := session("remote", "/repo", "", now)
 	remote.Remote, remote.Machine = true, "vps"
 	roots := BuildWithWorkspaces([]model.Session{
-		session("old", "/Users/alexx/gowork/src/github.com/allenXu93/ankhorage", "", now),
+		session("old", "/Users/alexx/gowork/src/github.com/example/demo-repo", "", now),
 		session("deep", "/repo/sub/deeper", "", now),
 		session("plain", "/repo/other", "", now),
 		remote,
 	}, ByWorkspace, []Workspace{
-		{ID: "w-oa", Name: "oneAgent", Path: "/Users/alexx/gowork/src/github.com/allenXu93"},
+		{ID: "w-oa", Name: "oneAgent", Path: "/Users/alexx/gowork/src/github.com/example"},
 		{ID: "w-repo", Name: "repo", Path: "/repo"},
 		{ID: "w-sub", Name: "sub", Path: "/repo/sub"},
 	})

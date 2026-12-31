@@ -17,9 +17,13 @@ mkdir -p "$res/bin" "$res/assistant/skills/oneagent"
 CGO_ENABLED=0 GOARCH="$arch" go build -trimpath -o "$res/bin/oneagent-assistant" ./cmd/assistant
 cp "$bot/skills/oneagent/SKILL.md" "$res/assistant/skills/oneagent/"
 # Only executable code and the skill are packaged. No .env or config.json.
-"${ESBUILD:-esbuild}" "$bot/src/main.js" --bundle --platform=node --format=esm --target=node22 \
+metadata=$(mktemp)
+trap 'rm -f "$metadata"' EXIT
+(cd "$bot" && "${ESBUILD:-esbuild}" src/main.js --metafile="$metadata" --bundle --platform=node --format=esm --target=node22 \
   '--banner:js=import { createRequire as createBundleRequire } from "node:module"; import { readFileSync as readBootstrap } from "node:fs"; const require=createBundleRequire(import.meta.url);process.env.ONEAGENT_TOKEN=readBootstrap(0,"utf8");' \
-  --outfile="$res/assistant/src/main.mjs"
+  --outfile="$res/assistant/src/main.mjs")
+node assistant-notices.mjs "$bot" "$res/assistant/THIRD_PARTY_NOTICES.txt" "$metadata"
+cp ../../LICENSE "$res/LICENSE.oneAgent"
 plutil -replace CFBundleIdentifier -string com.allenxu.oneagent.desktop.assistant "$app/Contents/Info.plist"
 plutil -replace CFBundleDisplayName -string "oneAgent 助理" "$app/Contents/Info.plist"
 for bin in "$res/bin/oneagent" "$res/bin/oneagent-assistant" "$app"; do

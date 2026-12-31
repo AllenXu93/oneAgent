@@ -20,6 +20,8 @@
 
 ---
 
+> **Before connecting a device** — Start locally. Sessions can contain source code and credentials. Use HTTPS and a separate secret per device (`oneagent serve token`). Leave remote commands off unless you trust every controller. See [security and execution permissions](SECURITY.md) and [contributing](CONTRIBUTING.md).
+
 ## 📌 Value Proposition & Why oneAgent?
 
 As autonomous AI coding agents—such as **Claude Code**, **OpenAI Codex CLI**, **Google Antigravity (agy)**, **Pi**, and **xAI Grok**—rapidly transform software engineering, developers face critical fragmentation and observability gaps:
