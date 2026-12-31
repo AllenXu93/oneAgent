@@ -12,6 +12,7 @@ import (
 // exists. Once it hands off to App, refreshes never cover the window again.
 type Launch struct {
 	connected time.Time
+	opening   time.Time
 	done      bool
 }
 
@@ -25,21 +26,41 @@ func (l *Launch) View(c *ui.Context, app *App, failure error, retry func()) {
 			return
 		}
 		theme, status := autoPalette, "正在连接本机服务…"
+		slow, failed := false, false
 		if a := app; a != nil {
 			if l.connected.IsZero() {
 				l.connected = c.Now()
 			}
 			theme = a.theme
-			// Let the user start a chat or open settings while a slow first
-			// read continues. Explicit destinations take priority immediately.
-			left := 1200*time.Millisecond - c.Now().Sub(l.connected)
+			// Explicit destinations do not need the session sidebar.
 			switch {
-			case left <= 0 || a.assistant != nil || a.settings != nil || a.completions.target.Session != "":
+			case a.assistant != nil || a.settings != nil || a.completions.target.Session != "":
 				status = ""
-			case a.loadingList:
-				status = "正在加载会话…"
+			case a.loadingList || a.awaitingLocal:
+				status = "正在加载本地会话…"
+				if a.firstImport {
+					status = "正在导入历史会话…"
+				}
+				failed = a.awaitingLocal && !a.loadingList
+				left := 8*time.Second - c.Now().Sub(l.connected)
+				slow = left <= 0
+				if failed {
+					status = "本地会话加载失败"
+				} else if !slow {
+					c.After(left)
+				}
 			case a.detailLoading:
-				status = "正在打开最近的对话…"
+				// A slow transcript (possibly remote) must not block a ready list.
+				if l.opening.IsZero() {
+					l.opening = c.Now()
+				}
+				left := 1200*time.Millisecond - c.Now().Sub(l.opening)
+				if left > 0 {
+					status = "正在打开最近的对话…"
+					c.After(left)
+				} else {
+					status = ""
+				}
 			default:
 				status = ""
 			}
@@ -48,7 +69,6 @@ func (l *Launch) View(c *ui.Context, app *App, failure error, retry func()) {
 				a.View(c)
 				return
 			}
-			c.After(left)
 		}
 		t := themeFor(theme, c.Theme())
 		c.SetTheme(t)
@@ -57,7 +77,7 @@ func (l *Launch) View(c *ui.Context, app *App, failure error, retry func()) {
 			Children(func() {
 				dragBand(c)
 				ui.Column(c).Fill().Center().Padding(0, 36, 54, 36).Children(func() {
-					if failure == nil {
+					if failure == nil && !failed {
 						launchMark(c, 1, !c.Preferences().ReduceMotion)
 					} else {
 						ui.Image(c, resources.AppIcon).Size(96, 96)
@@ -73,8 +93,25 @@ func (l *Launch) View(c *ui.Context, app *App, failure error, retry func()) {
 						}
 						return
 					}
-					launchProgress(c)
-					ui.Text(c, status).Role(ui.RoleStatus).FontSize(13).TextColor(t.TextMuted)
+					if failed {
+						ui.Text(c, status).Role(ui.RoleStatus).FontSize(13).Margin(16, 0, 0, 0).TextColor(t.Danger).Tooltip(app.listErrTip())
+					} else {
+						launchProgress(c)
+						ui.Text(c, status).Role(ui.RoleStatus).FontSize(13).TextColor(t.TextMuted)
+					}
+					if slow || failed {
+						ui.Row(c).Margin(12, 0, 0, 0).Gap(10).Children(func() {
+							if ui.Button(c, "继续进入").Clicked() {
+								l.done = true
+								c.AnimationFrame()
+							}
+							if ui.PrimaryButton(c, "重试").Clicked() {
+								l.connected = c.Now()
+								app.retryStartup()
+								c.AnimationFrame()
+							}
+						})
+					}
 				})
 			})
 	})

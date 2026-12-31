@@ -17,9 +17,11 @@ type SessionsUpdate struct {
 	Changed []string
 	// Full marks a source that sent its whole row set, such as a feed that
 	// just reconnected.
-	Full   bool
-	Status string
-	Err    string
+	Full bool
+	// LocalSnapshot is a successful full local read, even with zero rows.
+	LocalSnapshot bool
+	Status        string
+	Err           string
 	// ErrRemote marks Err as a gateway failure: only other machines' rows are
 	// missing, while this machine's store still reads normally.
 	ErrRemote        bool
@@ -86,7 +88,9 @@ func (s *Sessions) applyFeed(ctx context.Context, source string, msg daemonapi.F
 			delete(rows, key)
 		}
 	}
-	s.feedRows[source] = rows
+	if source == daemonapi.FleetSourceRemote || msg.Full && msg.Error == "" {
+		s.feedRows[source] = rows
+	}
 	if msg.Status != "" || msg.Full {
 		s.feedStatus[source] = msg.Status
 	}
@@ -107,6 +111,19 @@ func (s *Sessions) applyFeed(ctx context.Context, source string, msg daemonapi.F
 		errText = s.feedErr[daemonapi.FleetSourceRemote]
 		errRemote = errText != ""
 	}
+	// Cache early gateway pushes, but never publish a remote-only startup
+	// snapshot or initialize read marks from it. A valid empty local
+	// snapshot is a non-nil map, unlike a failed first read.
+	s.pendingInventory = s.pendingInventory || msg.InventoryChanged
+	if local == nil {
+		s.feedMu.Unlock()
+		if source == daemonapi.FleetSourceLocal && msg.Error != "" {
+			return update(SessionsUpdate{Err: msg.Error})
+		}
+		return nil
+	}
+	inventory := s.pendingInventory
+	s.pendingInventory = false
 	s.feedMu.Unlock()
 
 	changed := make([]string, 0, len(msg.Upsert)+len(msg.Removed))
@@ -117,7 +134,8 @@ func (s *Sessions) applyFeed(ctx context.Context, source string, msg daemonapi.F
 
 	composed := s.compose(ctx, local, remote, status, errText, changed, msg.Full)
 	composed.ErrRemote = errRemote
-	composed.InventoryChanged = msg.InventoryChanged
+	composed.LocalSnapshot = source == daemonapi.FleetSourceLocal && msg.Full && msg.Error == ""
+	composed.InventoryChanged = inventory
 	return update(composed)
 }
 
