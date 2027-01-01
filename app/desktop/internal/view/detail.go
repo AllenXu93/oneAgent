@@ -388,6 +388,24 @@ func (a *App) headerDetails(c *ui.Context) {
 	s := d.Session
 	ui.Column(c).Gap(5).Padding(2, 0, 2, 30).Children(func() {
 		a.headerDirectory(c, s)
+		policy := "未同步"
+		if s.ManagedID == "" {
+			policy = "原生 CLI 管理"
+		} else if a.approvalKey == a.selected {
+			switch a.approvalMode {
+			case "default":
+				policy = "默认策略"
+			case "native":
+				policy = "沿用原会话"
+			case "interactive":
+				policy = "交互审批"
+			case "no-tools":
+				policy = "禁用工具"
+			case "bypass":
+				policy = "跳过审批"
+			}
+		}
+		ui.Text(c, "权限 · "+policy).FontSize(11.5).TextColor(t.TextMuted).SingleLine()
 		if width := a.mainPaneWidth(c); width < headerCostWidth {
 			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 				if branch := a.sessionBranch(s); width < headerBranchWidth && branch != "" {

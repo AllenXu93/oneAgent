@@ -186,7 +186,7 @@ func (f *Fleet) continueSend(ctx context.Context, req FleetSend, r fleetRoute, r
 			ID:        r.managed,
 			Turn:      session.TurnSpec{PromptSuggestions: req.PromptSuggestions && row.Parent == "", Prompt: prompt, Images: req.Images, ServiceTier: strings.TrimSpace(req.ServiceTier)},
 			Change:    changeOf(req.Model, req.Effort),
-			QueueOnly: req.Queue || req.RequestID != "",
+			QueueOnly: req.Queue,
 		})
 		if err == nil {
 			// The turn or its queue changed before the worker wrote anything.
@@ -308,29 +308,37 @@ func (f *Fleet) adopt(key string, r fleetRoute, row store.Session, started sessi
 
 // Queued returns the actual queue on the machine that owns the session.
 func (f *Fleet) Queued(ctx context.Context, key string) ([]store.QueuedMessage, error) {
+	out, err := f.QueueSnapshot(ctx, key)
+	return out.Items, err
+}
+
+func (f *Fleet) QueueSnapshot(ctx context.Context, key string) (snapshot store.QueueSnapshot, err error) {
 	r, _, ok := f.controlRow(ctx, key)
 	if !ok {
-		return nil, fmt.Errorf("未知 session %s", key)
+		return snapshot, fmt.Errorf("未知 session %s", key)
 	}
 	switch {
 	case r.kind == fleetManaged:
-		return f.manager.Queued(r.managed)
+		return f.manager.QueueSnapshot(r.managed)
 	case r.kind == fleetRemote && r.managed != "":
 		client := f.remoteClient()
 		if client == nil {
-			return nil, f.remoteUnavailable("读取排队消息")
+			return snapshot, f.remoteUnavailable("读取排队消息")
 		}
 		out, err := client.Dispatch(ctx, r.machine, store.Command{
-			Kind: "queue", ID: r.managed, Engine: r.engine, NativeID: r.native,
+			Kind: "queue", WithControls: true, ID: r.managed, Engine: r.engine, NativeID: r.native,
 		})
 		if err != nil {
-			return nil, err
+			return snapshot, err
 		}
-		var items []store.QueuedMessage
-		err = json.Unmarshal([]byte(out), &items)
-		return items, err
+		if strings.HasPrefix(strings.TrimSpace(out), "[") {
+			err = json.Unmarshal([]byte(out), &snapshot.Items)
+		} else {
+			err = json.Unmarshal([]byte(out), &snapshot)
+		}
+		return snapshot, err
 	default:
-		return []store.QueuedMessage{}, nil
+		return store.QueueSnapshot{Items: []store.QueuedMessage{}}, nil
 	}
 }
 

@@ -145,6 +145,7 @@ func printSession(s session.Session, opts *options, stdout io.Writer) error {
 	line("name", s.Name)
 	line("title", s.Title)
 	line("engine", s.Engine)
+	line("approval", s.ApprovalMode())
 	line("status", s.Status)
 	if s.Archived {
 		line("archived", "true")

@@ -402,6 +402,19 @@ func TestApprovalBypassIsLocalOnly(t *testing.T) {
 	h.waitFor(started.ID, sess.StatusCompleted)
 }
 
+func TestApprovalCanBeChangedForIdleLocalSession(t *testing.T) {
+	h := newHarness(t)
+	s := h.run("hello")
+	h.waitFor(s.ID, sess.StatusCompleted)
+	for _, mode := range []string{"interactive", "no-tools", "default"} {
+		out, code := h.cli("session", "set", "--approval", mode, s.ID)
+		var changed sess.Session
+		if code != 0 || json.Unmarshal([]byte(out), &changed) != nil || changed.ApprovalMode() != mode {
+			t.Fatalf("set %s: %s", mode, out)
+		}
+	}
+}
+
 func TestApprovalRejectsUnknownMode(t *testing.T) {
 	h := newHarness(t)
 	if out, code := h.cli("new", "--engine", "claude", "--bin", h.fake, "--approval", "ask", "--", "x"); code == 0 {

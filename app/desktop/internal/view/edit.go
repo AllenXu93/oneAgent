@@ -215,7 +215,7 @@ func (a *App) archiveSessions(keys []string) {
 		choice, err := mygo.Dialog.Message(mygo.MessageOptions{
 			Parent:  a.win,
 			Title:   fmt.Sprintf("归档这 %d 个会话？", len(keys)),
-			Message: "归档的会话从列表收起；侧栏底部的「已归档」可以随时找回。",
+			Message: "同步归档支持的原生会话，AGY 仅在 oneAgent 内归档。可从「已归档」恢复。",
 			Buttons: []string{"归档", "取消"}, DefaultButton: 0, CancelButton: 1,
 		})
 		if err != nil || choice.Button != 0 {

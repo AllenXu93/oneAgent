@@ -638,6 +638,13 @@ type Transcript struct {
 	Turn *turnview.Turn `json:"turn,omitempty"`
 }
 
+// QueueSnapshot is opt-in. Older clients still receive a bare array.
+type QueueSnapshot struct {
+	Items      []QueuedMessage `json:"items"`
+	Approval   string          `json:"approval,omitempty"`
+	ActiveTurn string          `json:"active_turn,omitempty"`
+}
+
 // QueuedMessage is the part of a waiting turn a client needs to display.
 type QueuedMessage struct {
 	TurnID         string `json:"turn_id"`
@@ -793,8 +800,9 @@ type Command struct {
 	ActionReply   *engine.ActionReply `json:"action_reply,omitempty"`
 	// Queue asks a send for a turn of its own instead of joining the running
 	// one; TurnID names the queued turn a steer moves into that turn.
-	Queue  bool   `json:"queue,omitempty"`
-	TurnID string `json:"turn_id,omitempty"`
+	Queue        bool   `json:"queue,omitempty"`
+	WithControls bool   `json:"with_controls,omitempty"`
+	TurnID       string `json:"turn_id,omitempty"`
 	// NativeID names a collected session for a command that has no managed ID,
 	// such as archive. Archived is the new state for that kind.
 	NativeID string `json:"native_id,omitempty"`

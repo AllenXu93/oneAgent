@@ -185,6 +185,7 @@ export interface CLICapabilities {
   model_switch?: boolean
   /** native joins the running turn; queued/none run the message next. */
   steer?: 'native' | 'queued' | 'none'
+  steer_images?: boolean
 }
 
 export interface MachineCLI {
@@ -671,7 +672,11 @@ export const api = {
   },
 
   async queue(gateway: string, token: string, ref: Ref, signal?: AbortSignal) {
-    const reply = await request<{ result: QueueEntry[] }>(gateway, token, sessionPath(ref) + '/queue', { signal })
+    const { result } = await request<{ result: QueueEntry[] | { items: QueueEntry[]; approval?: string; active_turn?: string } }>(
+      gateway, token, sessionPath(ref) + '/queue?controls=1', { signal })
+    // Older gateways return only the queue.
+    const reply = Array.isArray(result) ? { result, approval: undefined, activeTurn: undefined }
+      : { result: result?.items, approval: result?.approval, activeTurn: result?.active_turn }
     if (!Array.isArray(reply?.result) || reply.result.some(row =>
       typeof row?.turn_id !== 'string' || !row.turn_id || typeof row.text !== 'string' ||
       typeof row.steerable !== 'boolean' || (row.separate_turn != null && typeof row.separate_turn !== 'boolean')

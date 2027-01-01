@@ -594,6 +594,7 @@ type SessionArchiver interface {
 }
 
 type ArchiveTarget struct {
+	Root     string // configured native transcript directory, never from a remote command
 	NativeID string
 	Bin      string
 	Env      []string

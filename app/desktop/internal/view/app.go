@@ -240,10 +240,11 @@ type App struct {
 	// pending are the messages queued behind running turns, in the order they
 	// were sent. The conversation shows each one, and can move it into the running
 	// turn, take it back for editing, or delete it.
-	pending         []pendingSend
-	pendingRevision uint64
-	queueReadKey    string
-	queueReadID     uint64
+	pending                   []pendingSend
+	pendingRevision           uint64
+	queueReadKey              string
+	approvalKey, approvalMode string
+	queueReadID               uint64
 	// echo is a message the composer just sent that the transcript has not
 	// received yet. It is drawn as the user's own bubble with a sending mark,
 	// so a send never looks lost while another process resumes or a remote

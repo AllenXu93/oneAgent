@@ -288,3 +288,29 @@ func TestMachineReadsLargeSkillCatalog(t *testing.T) {
 		t.Fatalf("catalog was truncated: %v", err)
 	}
 }
+
+func TestScheduleOperations(t *testing.T) {
+	for _, tc := range []struct{ action, method, path, reply string }{
+		{"list", "GET", "/v1/schedules", "[]"}, {"create", "POST", "/v1/schedules", `{"id":"a"}`},
+		{"pause", "PATCH", "/v1/schedules/a", "{}"}, {"resume", "PATCH", "/v1/schedules/a", "{}"},
+		{"delete", "DELETE", "/v1/schedules/a", ""}, {"runs", "GET", "/v1/schedules/a/runs", "[]"},
+	} {
+		t.Run(tc.action, func(t *testing.T) {
+			status := 200
+			if tc.action == "delete" {
+				status = 204
+			}
+			s, c := newServer(t, status, tc.reply)
+			res, err := c.Schedules(t.Context(), store.ScheduleRequest{Action: tc.action, ID: "a", Rule: &store.Schedule{Name: "task"}})
+			if err != nil || s.request.Method != tc.method || s.request.URL.Path != tc.path {
+				t.Fatal(s.request, err)
+			}
+			if tc.method == "PATCH" && s.body["action"] != tc.action {
+				t.Fatal(s.body)
+			}
+			if tc.action == "create" && (s.body["name"] != "task" || res.Rule.ID != "a") {
+				t.Fatal(res)
+			}
+		})
+	}
+}

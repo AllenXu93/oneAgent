@@ -3,6 +3,7 @@
 package daemon
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"os"
@@ -190,4 +191,42 @@ func TestQueuedRemoteSendResumesAStoppedNativeConversation(t *testing.T) {
 		data, err := os.ReadFile(argsFile)
 		return err == nil && strings.Contains(string(data), "--resume native-1")
 	})
+}
+
+func TestRequestIDAllowsSteeringWithoutDuplicate(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	f, _ := newTestFleet(t, nil)
+	ctx := t.Context()
+	bin, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	started, err := f.manager.Run(ctx, session.RunParams{Engine: "codex", Bin: bin, CWD: t.TempDir(), Turn: session.TurnSpec{Prompt: "hang"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _, _ = f.manager.Stop(ctx, started.ID) }()
+	waitCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	waitFor(t, waitCtx, "codex ready", func() bool {
+		_, _ = f.List(ctx)
+		tr, err := f.manager.Read(ctx, session.ReadParams{ID: started.ID})
+		if err != nil {
+			return false
+		}
+		for _, e := range tr.Events {
+			if e.Text == "ready" {
+				return true
+			}
+		}
+		return false
+	})
+	req := FleetSend{Key: started.ID, Text: "continue", RequestID: "steer_request_12345"}
+	sent, err := f.Send(ctx, req)
+	if err != nil || sent.Mode != "steered" || sent.TurnID != started.TurnID {
+		t.Fatalf("steer: %+v %v", sent, err)
+	}
+	if again, err := f.Send(ctx, req); err != nil || again != sent {
+		t.Fatalf("retry: %+v %v", again, err)
+	}
 }

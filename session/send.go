@@ -65,8 +65,8 @@ func checkSwitchFor(session Session, model, effort string) error {
 // Another engine cannot take over a native session, so there is no way to change that.
 // A name is display metadata, so it may change even after the session stopped.
 func (m *Manager) Set(ctx context.Context, p SetParams) (Session, error) {
-	if p.Name == "" && p.Model == "" && p.Effort == "" && p.Labels == nil {
-		return Session{}, fail(ErrInvalid, "need --name, --model, --effort or --label")
+	if p.Name == "" && p.Model == "" && p.Effort == "" && p.Approval == "" && p.Labels == nil {
+		return Session{}, fail(ErrInvalid, "need --name, --model, --effort, --approval or --label")
 	}
 	if err := checkSwitch(p.Model, p.Effort); err != nil {
 		return Session{}, err
@@ -81,7 +81,7 @@ func (m *Manager) Set(ctx context.Context, p SetParams) (Session, error) {
 			return Session{}, fail(ErrInvalid, "the name is empty")
 		}
 	}
-	changed, err := m.applySwitch(p.ID, name, p.Model, p.Effort)
+	changed, err := m.applySwitch(p.ID, name, p.Model, p.Effort, p.Approval)
 	if err != nil || p.Labels == nil {
 		return changed, err
 	}
@@ -112,7 +112,7 @@ func (m *Manager) Rename(id, name string) (Session, error) {
 	})
 }
 
-func (m *Manager) applySwitch(id, name, model, effort string) (Session, error) {
+func (m *Manager) applySwitch(id, name, model, effort, approval string) (Session, error) {
 	current, err := readSession(m.root, id)
 	if err != nil {
 		return Session{}, err
@@ -121,8 +121,16 @@ func (m *Manager) applySwitch(id, name, model, effort string) (Session, error) {
 		return Session{}, err
 	}
 	return update(m.root, id, func(s *Session) error {
-		if s.Status == StatusCancelled && (model != "" || effort != "") {
+		if s.Status == StatusCancelled && (model != "" || effort != "" || approval != "") {
 			return fail(ErrStopped, "session is cancelled; start a new one with new --resume to continue this conversation")
+		}
+		if approval != "" {
+			if s.Active != nil || len(s.Queue) != 0 || s.Status == StatusInProgress || s.Status == StatusHeld {
+				return engine.ErrSessionBusy
+			}
+			if err := s.SessionSettings.SetApproval(s.Engine, approval); err != nil {
+				return err
+			}
 		}
 		if name != "" {
 			s.Name = name
@@ -189,7 +197,7 @@ func (m *Manager) Send(ctx context.Context, p SendParams) (SendResult, error) {
 		return SendResult{}, kindError{err, ErrInvalid}
 	}
 	if switching {
-		if _, err = m.applySwitch(p.ID, "", valueOf(p.Change.Model), valueOf(p.Change.Effort)); err != nil {
+		if _, err = m.applySwitch(p.ID, "", valueOf(p.Change.Model), valueOf(p.Change.Effort), ""); err != nil {
 			return SendResult{}, err
 		}
 		if p.Change.SystemPrompt != nil && *p.Change.SystemPrompt != session.SystemPrompt ||
@@ -233,13 +241,23 @@ func (m *Manager) Send(ctx context.Context, p SendParams) (SendResult, error) {
 
 // Queued reads the waiting messages in execution order without waking a worker.
 func (m *Manager) Queued(id string) ([]store.QueuedMessage, error) {
+	snap, err := m.QueueSnapshot(id)
+	return snap.Items, err
+}
+
+// QueueSnapshot reads the turn target and pending messages under the same revision.
+func (m *Manager) QueueSnapshot(id string) (out store.QueueSnapshot, err error) {
 	s, err := readSession(m.root, id)
 	if err != nil {
-		return nil, err
+		return out, err
+	}
+	out.Approval = s.ApprovalMode()
+	if s.Active != nil && !s.Active.externalWriter() {
+		out.ActiveTurn = s.Active.ID
 	}
 	driver, err := engine.Lookup(s.Engine)
 	if err != nil {
-		return nil, err
+		return out, err
 	}
 	caps := driver.Capabilities()
 	canSteer := caps.Steer == engine.SteerNative && s.Active != nil && !s.Active.externalWriter() &&
@@ -255,7 +273,8 @@ func (m *Manager) Queued(id string) ([]store.QueuedMessage, error) {
 			SeparateTurn: job.SeparateTurn || !job.TurnSpec.steerableWith(s.Active.serviceTier(), caps.SteerImages),
 		})
 	}
-	return items, nil
+	out.Items = items
+	return out, nil
 }
 
 const codexSpeedSteerError = "switching Codex speed needs a turn of its own"
@@ -360,6 +379,13 @@ func (m *Manager) enqueueInput(id string, input message) (SendResult, error) {
 			return SendResult{}, err
 		}
 		defer lock.Close()
+		session, err = readSession(m.root, id)
+		if err != nil {
+			return SendResult{}, err
+		}
+	}
+	if session.Archived {
+		return SendResult{}, fail(ErrInvalid, "请先恢复已归档的会话")
 	}
 	mode := ""
 	turnID := input.TurnID

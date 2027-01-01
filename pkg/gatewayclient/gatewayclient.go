@@ -307,7 +307,11 @@ func (c *Client) Dispatch(ctx context.Context, machine string, command store.Com
 		if err != nil {
 			return "", err
 		}
-		return c.command(ctx, http.MethodGet, "/v1/sessions/"+url.PathEscape(ref.String())+"/queue", nil)
+		path := "/v1/sessions/" + url.PathEscape(ref.String()) + "/queue"
+		if command.WithControls {
+			path += "?controls=1"
+		}
+		return c.command(ctx, http.MethodGet, path, nil)
 
 	case "steer", "remove", "cancel", "stop":
 		ref, err := refOf(machine, command)

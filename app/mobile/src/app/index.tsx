@@ -3,6 +3,7 @@ import {
   ActivityIndicator,
   Alert,
   FlatList,
+  useWindowDimensions,
   Pressable,
   RefreshControl,
   ScrollView,
@@ -108,6 +109,8 @@ function SessionList() {
   const [refreshing, setRefreshing] = useState(false)
   const [actionError, setError] = useState('')
   const error = actionError || feedError
+  const [columns, setColumns] = useState(true)
+  const laneWidth = Math.min(370, useWindowDimensions().width - 54)
   const listRef = useRef<FlatList<SearchRow>>(null)
   const [previewKey, setPreviewKey] = useState('')
   const preview = useCallback((session: Session) => {
@@ -272,7 +275,7 @@ function SessionList() {
     (session: Session) => {
       Alert.alert(
         '归档会话？',
-        '从列表移出，记录仍然保留。',
+        session.engine === 'agy' ? '仅在 oneAgent 中归档。AGY 原生归档请在 Agent View 按 F3。' : '同步归档本机的会话记录，可随时恢复。',
         [
           { text: '返回', style: 'cancel' },
           {
@@ -421,6 +424,144 @@ function SessionList() {
     : workspaceChoices.length ? workspaceOptions.find(item => item.key === workspaceChoices[0])?.name || '已选工作空间' : undefined
   const filtering = !!searchText || machine !== 'all' || filterCount > 0
 
+  const showColumns = board && !searchOpen && columns && rows.length > 0
+  const lanes: { title: SearchRow; items: SearchRow[] }[] = []
+  if (showColumns) {
+    for (const row of rows) {
+      if (row.kind === 'section') lanes.push({ title: row, items: [] })
+      else lanes.at(-1)?.items.push(row)
+    }
+  }
+  const header = (
+    <SessionListHeader
+      loading={loading}
+      summary={selection.summary}
+      statusChoices={statusChoices}
+      selectStatus={status => setStatusChoices(current => current.length === 1 && current[0] === status ? [] : [status])}
+      query={query}
+      pinnedOnly={pinnedOnly}
+      togglePinned={() => setPinnedOnly(value => !value)}
+      unreadCount={selection.unreadCount}
+      unreadOnly={unreadOnly}
+      toggleUnread={() => setUnreadOnly(value => !value)}
+      messages={messageSearch}
+      resultCount={messageSearch ? rows.length : selection.matches.size}
+      searching={search.loading}
+      filtering={filtering}
+      clearConditions={clearConditions}
+      reconnecting={reconnecting && !connected}
+      error={search.error || error}
+    />
+  )
+  function renderRow({ item }: { item: SearchRow }) {
+    if (item.kind === 'message') {
+      return <MessageResult hit={item.hit} onPress={() => { if (isCurrentConnection()) setPreviewKey(item.key) }} />
+    }
+    if (item.kind === 'section') {
+      const color = !board ? c.muted : item.name === '待回答' ? c.warning :
+        item.name === '运行中' ? c.running : item.name === '失败' ? c.danger : c.muted
+      return (
+        <View style={styles.listSection}>
+          {board ? <View style={{ width: 8, height: 8, borderRadius: 4, backgroundColor: color }} /> : null}
+          <Text accessibilityRole="header" style={{ color, fontWeight: '600', fontSize: board ? 15 : 13 }}>{item.name}</Text>
+          <Text style={{ color: c.muted, fontSize: 12 }}>{item.count}</Text>
+        </View>
+      )
+    }
+    if (item.kind === 'dir') {
+      return (
+        <BranchRow
+          row={item}
+          open={item.expanded}
+          onPress={() => setExpanded((current) => ({ ...current, [item.key]: !item.expanded }))}
+        />
+      )
+    }
+    if (item.kind === 'more') {
+      return (
+        <Pressable
+          onPress={() =>
+            setShowAll((current) => ({ ...current, [item.branch ?? '']: true }))
+          }
+          accessibilityRole="button"
+          accessibilityLabel={[item.name, item.hiddenWaiting && '有会话待回答', item.hiddenRunning && '有会话运行中'].filter(Boolean).join('，')}
+          style={({ pressed }) => [
+            styles.moreRow,
+            {
+              paddingLeft: 16 + Math.min(4, item.depth) * 14,
+              backgroundColor: pressed ? c.hover : 'transparent',
+            },
+          ]}
+        >
+          <Text style={[styles.moreLabel, { color: c.muted }]}>{item.name}</Text>
+          {item.hiddenWaiting ? <CircleHelp size={16} color={c.warning} /> : null}
+          {item.hiddenRunning ? <ActivityIndicator size="small" color={c.running} /> : null}
+        </Pressable>
+      )
+    }
+    const session = item.session
+    if (!session) return null
+    const key = sessionKey(session)
+    const card = (
+        <SessionRow
+          session={session}
+          rowKey={item.key}
+          updated={relative(session.updated_at)}
+          onReveal={setOpenRow}
+          label={item.name}
+          workspaceName={workspaceOf(session, workspaces)?.name}
+          hiddenRunning={item.hiddenRunning}
+          hiddenWaiting={item.hiddenWaiting}
+          preview={board}
+          agentDepth={item.agentDepth}
+          childCount={item.childCount}
+          expanded={item.expanded}
+          forcedOpen={item.forcedOpen}
+          depth={item.depth}
+          workspaceTree={mode === 'workspace' && !searchText}
+          unread={unread.has(key) || resultUnread.has(key)}
+          onToggle={toggleAgents}
+          onPress={board ? preview : open}
+        />
+    )
+    if (showColumns) return (
+      <View style={{ margin: 6, borderWidth: StyleSheet.hairlineWidth, borderColor: c.border,
+        backgroundColor: c.surface, borderRadius: 14, overflow: 'hidden' }}>
+        {card}
+      </View>
+    )
+    return (
+      <SwipeRow
+        open={openRow === item.key}
+        onOpenChange={(next) =>
+          setOpenRow((current) =>
+            next ? item.key : current === item.key ? null : current,
+          )
+        }
+        actions={[
+          {
+            key: 'pin',
+            label: session.pin?.value ? '取消置顶' : '置顶',
+            icon: <Pin size={17} color={c.sidebar} strokeWidth={1.8} />,
+            background: c.accent,
+            foreground: c.sidebar,
+            onPress: () => void togglePin(session),
+          },
+          {
+            key: 'archive',
+            label: '归档',
+            icon: <Archive size={17} color={c.sidebar} strokeWidth={1.8} />,
+            background: c.muted,
+            foreground: c.sidebar,
+            onPress: () => confirmArchive(session),
+          },
+        ]}
+      >
+        {card}
+      </SwipeRow>
+    )
+  }
+
   return (
     <View style={[styles.screen, { backgroundColor: c.canvas, paddingLeft: insets.left, paddingRight: insets.right }]}>
       <View style={{ paddingTop: insets.top }}>
@@ -443,138 +584,32 @@ function SessionList() {
         />
         {searchOpen ? <SearchScope messages={messageSearch} onChange={setMessageSearch} /> : null}
         {board && !searchOpen ? (
-          <BoardFilters workspace={workspaceLabel} time={windowChoice === 'all' ? undefined : '近 ' + windowLabel(windowChoice)}
+          <BoardFilters columns={columns} toggle={() => setColumns(value => !value)} workspace={workspaceLabel} time={windowChoice === 'all' ? undefined : '近 ' + windowLabel(windowChoice)}
             open={group => { setFilterGroup(group); setMenu('boardFilter') }} />
         ) : null}
       </View>
 
-      <FlatList
+      {showColumns ? <>
+        {header}
+        <ScrollView horizontal style={{ flex: 1 }} contentContainerStyle={{ padding: 10, gap: 10 }}
+          snapToInterval={laneWidth + 10} decelerationRate="fast" showsHorizontalScrollIndicator={false}>
+          {lanes.map(lane => (
+            <View key={lane.title.key} style={{ width: laneWidth, backgroundColor: c.sidebar, borderRadius: 18 }}>
+              {renderRow({ item: lane.title })}
+              <FlatList style={{ flex: 1 }} data={lane.items} keyExtractor={item => item.key} renderItem={renderRow}
+                refreshing={refreshing} onRefresh={() => void load('refresh')} />
+            </View>
+          ))}
+        </ScrollView>
+      </> : <FlatList
         style={{ flex: 1 }}
         ref={listRef}
         data={rows}
         keyExtractor={(item) => item.key}
-        renderItem={({ item }) => {
-          if (item.kind === 'message') {
-            return <MessageResult hit={item.hit} onPress={() => { if (isCurrentConnection()) setPreviewKey(item.key) }} />
-          }
-          if (item.kind === 'section') {
-            const color = !board ? c.muted : item.name === '待回答' ? c.warning :
-              item.name === '运行中' ? c.running : item.name === '失败' ? c.danger : c.muted
-            return (
-              <View style={styles.listSection}>
-                {board ? <View style={{ width: 8, height: 8, borderRadius: 4, backgroundColor: color }} /> : null}
-                <Text accessibilityRole="header" style={{ color, fontWeight: '600', fontSize: board ? 15 : 13 }}>{item.name}</Text>
-                <Text style={{ color: c.muted, fontSize: 12 }}>{item.count}</Text>
-              </View>
-            )
-          }
-          if (item.kind === 'dir') {
-            return (
-              <BranchRow
-                row={item}
-                open={item.expanded}
-                onPress={() => setExpanded((current) => ({ ...current, [item.key]: !item.expanded }))}
-              />
-            )
-          }
-          if (item.kind === 'more') {
-            return (
-              <Pressable
-                onPress={() =>
-                  setShowAll((current) => ({ ...current, [item.branch ?? '']: true }))
-                }
-                accessibilityRole="button"
-                accessibilityLabel={[item.name, item.hiddenWaiting && '有会话待回答', item.hiddenRunning && '有会话运行中'].filter(Boolean).join('，')}
-                style={({ pressed }) => [
-                  styles.moreRow,
-                  {
-                    paddingLeft: 16 + Math.min(4, item.depth) * 14,
-                    backgroundColor: pressed ? c.hover : 'transparent',
-                  },
-                ]}
-              >
-                <Text style={[styles.moreLabel, { color: c.muted }]}>{item.name}</Text>
-                {item.hiddenWaiting ? <CircleHelp size={16} color={c.warning} /> : null}
-                {item.hiddenRunning ? <ActivityIndicator size="small" color={c.running} /> : null}
-              </Pressable>
-            )
-          }
-          const session = item.session
-          if (!session) return null
-          const key = sessionKey(session)
-          return (
-            <SwipeRow
-              open={openRow === item.key}
-              onOpenChange={(next) =>
-                setOpenRow((current) =>
-                  next ? item.key : current === item.key ? null : current,
-                )
-              }
-              actions={[
-                {
-                  key: 'pin',
-                  label: session.pin?.value ? '取消置顶' : '置顶',
-                  icon: <Pin size={17} color={c.sidebar} strokeWidth={1.8} />,
-                  background: c.accent,
-                  foreground: c.sidebar,
-                  onPress: () => void togglePin(session),
-                },
-                {
-                  key: 'archive',
-                  label: '归档',
-                  icon: <Archive size={17} color={c.sidebar} strokeWidth={1.8} />,
-                  background: c.muted,
-                  foreground: c.sidebar,
-                  onPress: () => confirmArchive(session),
-                },
-              ]}
-            >
-              <SessionRow
-                session={session}
-                rowKey={item.key}
-                updated={relative(session.updated_at)}
-                onReveal={setOpenRow}
-                label={item.name}
-                workspaceName={workspaceOf(session, workspaces)?.name}
-                hiddenRunning={item.hiddenRunning}
-                hiddenWaiting={item.hiddenWaiting}
-                preview={board}
-                agentDepth={item.agentDepth}
-                childCount={item.childCount}
-                expanded={item.expanded}
-                forcedOpen={item.forcedOpen}
-                depth={item.depth}
-                workspaceTree={mode === 'workspace' && !searchText}
-                unread={unread.has(key) || resultUnread.has(key)}
-                onToggle={toggleAgents}
-                onPress={board ? preview : open}
-              />
-            </SwipeRow>
-          )
-        }}
+        renderItem={renderRow}
         keyboardShouldPersistTaps="handled"
         keyboardDismissMode="on-drag"
-        ListHeaderComponent={
-          <SessionListHeader
-            loading={loading}
-            summary={selection.summary}
-            statusChoices={statusChoices}
-            selectStatus={status => setStatusChoices(current => current.length === 1 && current[0] === status ? [] : [status])}
-            query={query}
-            pinnedOnly={pinnedOnly}
-            togglePinned={() => setPinnedOnly(value => !value)}
-            unreadCount={selection.unreadCount}
-            unreadOnly={unreadOnly}
-            toggleUnread={() => setUnreadOnly(value => !value)}
-            messages={messageSearch}
-            resultCount={messageSearch ? rows.length : selection.matches.size}
-            searching={search.loading}
-            filtering={filtering}
-            clearConditions={clearConditions}
-            reconnecting={reconnecting && !connected}
-            error={search.error || error}
-          />
-        }
+        ListHeaderComponent={header}
         ListEmptyComponent={
           messageSearch && !searchText ? (
             <View style={styles.empty}>
@@ -643,7 +678,7 @@ function SessionList() {
           />
         }
         contentContainerStyle={{ paddingBottom: searchOpen ? insets.bottom + 20 : 12 }}
-      />
+      />}
 
       {!searchOpen ? (
         dock

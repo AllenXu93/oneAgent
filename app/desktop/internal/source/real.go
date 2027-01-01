@@ -395,6 +395,25 @@ func (s *Sessions) PromptSuggestion(ctx context.Context, key, turnID string) (st
 	return "", nil
 }
 
+func (s *Sessions) Schedules(ctx context.Context, p store.ScheduleRequest) (store.ScheduleReply, error) {
+	if client, ok := s.conversations.(interface {
+		Schedules(context.Context, store.ScheduleRequest) (store.ScheduleReply, error)
+	}); ok {
+		return client.Schedules(ctx, p)
+	}
+	return store.ScheduleReply{}, errors.New("请更新本机 daemon")
+}
+
+func (s *Sessions) QueueSnapshot(ctx context.Context, key string) (store.QueueSnapshot, error) {
+	if client, ok := s.conversations.(interface {
+		QueueSnapshot(context.Context, string) (store.QueueSnapshot, error)
+	}); ok {
+		return client.QueueSnapshot(ctx, key)
+	}
+	items, err := s.Queued(ctx, key)
+	return store.QueueSnapshot{Items: items}, err
+}
+
 func (s *Sessions) Queued(ctx context.Context, key string) ([]store.QueuedMessage, error) {
 	return s.conversations.Queued(ctx, key)
 }

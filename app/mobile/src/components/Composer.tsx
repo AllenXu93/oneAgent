@@ -19,7 +19,9 @@ interface ComposerProps {
   error: string
   /** A quiet outcome line, such as where a steered message ended up. */
   notice?: string
-  status?: string
+  stopDisabled?: boolean
+  queueOnly?: boolean
+  canSteerImages?: boolean
   stopping?: boolean
   onStop?: () => void
   modelLabel?: string
@@ -35,7 +37,9 @@ export function Composer({
   canQueue,
   error,
   notice,
-  status,
+  stopDisabled,
+  queueOnly,
+  canSteerImages,
   stopping,
   onStop,
   modelLabel,
@@ -52,6 +56,7 @@ export function Composer({
   // already visible in the first message while the machine starts.
   const { text, images } = starting ? { text: '', images: [] } : draft
   const [queue, setQueue] = useState(false)
+  if (!canQueue && queue) setQueue(false)
   const [imageError, setImageError] = useState('')
 
   function edit(change: Partial<typeof draft>) {
@@ -69,18 +74,18 @@ export function Composer({
     setImageError('')
     // Only clear after validation. A receipt belongs to this message and
     // must never clear the next draft typed while the request was in flight.
-    const clear = () => edit({ text: '', images: [] })
-    const ok = await onSend(value, queue, images, clear)
+    const clear = () => { setQueue(false); edit({ text: '', images: [] }) }
+    const ok = await onSend(value, queued, images, clear)
     if (ok && !session) clear()
   }
 
   const separate = !starting && session === undefined && !!modelLabel
   const speedLabel = fast === 'inherited' ? '速度跟随 CLI' : fast === 'priority' ? 'Fast 已开启' : '标准速度'
   const settings = separate ? modelLabel : [modelLabel, effortLabel].filter(Boolean).join(' · ') || (fast ? 'Fast' : '')
-  const withImages = canQueue && images.length > 0
-  const queued = canQueue && (queue || withImages)
-  const sendLabel = queued ? '排队发送' : '发送'
-  const message = imageError || error || status || notice
+  const mustQueue = queueOnly || (images.length > 0 && canSteerImages === false)
+  const queued = canQueue && (queue || mustQueue)
+  const sendLabel = queued ? '排队发送' : canQueue ? '插话' : '发送'
+  const message = imageError || error || notice
 
   return (
     <View style={styles.wrap}>
@@ -107,19 +112,19 @@ export function Composer({
           />
           {onStop ? (
             <Pressable accessibilityRole="button" accessibilityLabel="停止本轮"
-              accessibilityState={{ busy: stopping, disabled: stopping }}
-              onPress={onStop} disabled={stopping}
+              accessibilityHint={stopDisabled ? '等待托管会话提供可停止的回合' : '停止当前回合并保留排队消息'}
+              accessibilityState={{ busy: stopping, disabled: stopping || stopDisabled }}
+              onPress={onStop} disabled={stopping || stopDisabled}
               style={({ pressed }) => [styles.stop, { backgroundColor: pressed ? c.hover : c.sidebar }]}>
               {stopping ? <ActivityIndicator size="small" color={c.muted} /> : (
                 <>
-                  <Square size={12} color={c.text} fill={c.text} />
-                  <Text style={[styles.label, { color: c.text }]}>停止</Text>
+                  <Square size={12} color={stopDisabled ? c.muted : c.danger} fill={stopDisabled ? c.muted : c.danger} />
+                  <Text style={[styles.label, { color: stopDisabled ? c.muted : c.text }]}>停止</Text>
                 </>
               )}
             </Pressable>
           ) : null}
         </View>
-        {withImages ? <Text style={[styles.note, { color: c.muted }]}>图片将在下一轮发送</Text> : null}
         <View style={styles.row}>
           <AddImages images={images} disabled={sending}
             onChange={added => { setImageError(''); edit({ images: [...current.current.images, ...added] }) }}
@@ -155,7 +160,7 @@ export function Composer({
                 fill={fast === 'priority' ? c.warning : 'none'} />
             </Pressable>
           ) : null}
-          {canQueue && !withImages ? (
+          {canQueue && !mustQueue ? (
             <Pressable
               onPress={() => setQueue(value => !value)}
               disabled={sending}
@@ -166,10 +171,10 @@ export function Composer({
               accessibilityState={{ checked: queue, disabled: sending }}>
               <View style={[styles.queueChip, { backgroundColor: queue ? c.tint : c.hover }]}>
                 <ListEnd size={15} color={queue ? c.accent : c.muted} />
-                <Text style={[styles.label, { color: queue ? c.accent : c.muted }]}>{queue ? '下一轮' : '排队'}</Text>
+                <Text style={[styles.label, { color: queue ? c.accent : c.muted }]}>{queue ? '排队' : '插话'}</Text>
               </View>
             </Pressable>
-          ) : null}
+          ) : canQueue ? <Text style={[styles.label, { color: c.muted }]}>排队</Text> : null}
           <Pressable
             onPress={() => void submit()}
             disabled={!ready}

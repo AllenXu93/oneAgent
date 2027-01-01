@@ -163,6 +163,12 @@ func (c *ConversationClient) request(ctx context.Context, path string, p any) (i
 	if resp.StatusCode != http.StatusOK {
 		defer resp.Body.Close()
 		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		if resp.StatusCode == http.StatusNotFound && path == "/fleet/queue-snapshot" {
+			return nil, errLegacyQueue
+		}
+		if resp.StatusCode == http.StatusNotFound && path == "/fleet/schedules" {
+			return nil, errors.New("请升级并重启本机 daemon 以使用定时任务")
+		}
 		if resp.StatusCode == http.StatusNotFound && (path == "/fleet/desktop-state" || path == "/fleet/desktop-state/save") {
 			return nil, errors.New("当前 daemon 不支持桌面状态数据库，请升级并重启本机 oneagent daemon")
 		}
@@ -404,6 +410,23 @@ func (c *ConversationClient) PromptSuggestion(ctx context.Context, key, turnID s
 }
 
 // Queued lists messages waiting behind a conversation's running turn.
+func (c *ConversationClient) Schedules(ctx context.Context, p store.ScheduleRequest) (out store.ScheduleReply, err error) {
+	// A missed response must not create a second rule.
+	err = c.post(ctx, "/fleet/schedules", p, &out)
+	return out, err
+}
+
+var errLegacyQueue = errors.New("legacy daemon queue")
+
+func (c *ConversationClient) QueueSnapshot(ctx context.Context, key string) (store.QueueSnapshot, error) {
+	var out store.QueueSnapshot
+	err := c.read(ctx, "/fleet/queue-snapshot", map[string]string{"key": key}, &out)
+	if errors.Is(err, errLegacyQueue) {
+		out.Items, err = c.Queued(ctx, key)
+	}
+	return out, err
+}
+
 func (c *ConversationClient) Queued(ctx context.Context, key string) ([]store.QueuedMessage, error) {
 	var out []store.QueuedMessage
 	err := c.read(ctx, "/fleet/queue", struct {

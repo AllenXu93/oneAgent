@@ -266,10 +266,11 @@ type SendParams struct {
 // SetParams changes the name, model or effort of the session's later turns. The
 // unified effort scale is engine.Efforts.
 type SetParams struct {
-	ID     string
-	Name   string
-	Model  string
-	Effort string
+	Approval string
+	ID       string
+	Name     string
+	Model    string
+	Effort   string
 	// Labels are merged into the session's: a value replaces the old one, and an empty
 	// value removes the key. A nil map changes nothing.
 	Labels map[string]string

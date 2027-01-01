@@ -1209,8 +1209,14 @@ func (a *App) sessionMenu(m *ui.Menu, s *model.Session) {
 				if m.Item("取消归档").Chosen() {
 					a.setArchived(s.Key, false)
 				}
-			} else if m.Item("归档").Chosen() {
-				a.setArchived(s.Key, true)
+			} else {
+				label := "归档"
+				if s.Engine == "agy" {
+					label = "在 oneAgent 中归档"
+				}
+				if m.Item(label).Chosen() {
+					a.setArchived(s.Key, true)
+				}
 			}
 		}
 	}

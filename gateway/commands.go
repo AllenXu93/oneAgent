@@ -164,7 +164,7 @@ func (g *Gateway) queue(w http.ResponseWriter, r *http.Request) error {
 	}
 	var result any = []store.QueuedMessage{}
 	if row.ManagedID != "" {
-		result, err = g.dispatchCommand(r, row.Machine, store.Command{Kind: "queue", ID: row.ManagedID})
+		result, err = g.dispatchCommand(r, row.Machine, store.Command{Kind: "queue", ID: row.ManagedID, WithControls: r.URL.Query().Get("controls") == "1"})
 		if err != nil {
 			return err
 		}

@@ -13,6 +13,7 @@ export function useQueueSync(
   transcript: RefObject<Transcript | null>, setQueue: Dispatch<SetStateAction<Queue>>,
   signOut: () => Promise<void>,
 ) {
+  const [snapshot, setSnapshot] = useState<{ ref: Ref; managedID?: string; approval?: string; activeTurn?: string }>()
   const [error, setError] = useState('')
   useEffect(() => {
     if (!active || !managedID || busy) return
@@ -21,14 +22,16 @@ export function useQueueSync(
     async function refresh() {
       let repeat = running
       try {
-        const { result } = await api.queue(gateway, token, ref, controller.signal)
+        const { result, approval, activeTurn } = await api.queue(gateway, token, ref, controller.signal)
         if (controller.signal.aborted) return
+        setSnapshot({ ref, managedID, approval, activeTurn })
         repeat ||= result.length > 0
         const events = transcript.current?.events ?? []
         setQueue(previous => reconcileQueue(previous, refOf(ref), result, events))
         setError('')
       } catch (caught) {
         if (controller.signal.aborted) return
+        setSnapshot(undefined)
         if (caught instanceof ApiError && caught.status === 401) {
           void signOut()
           return
@@ -49,5 +52,6 @@ export function useQueueSync(
       clearTimeout(timer)
     }
   }, [active, busy, connected, gateway, managedID, ref, running, setQueue, signOut, token, transcript])
-  return managedID ? error : ''
+  const current = managedID && snapshot?.ref === ref && snapshot.managedID === managedID ? snapshot : undefined
+  return { error: managedID ? error : '', approval: current?.approval, activeTurn: current?.activeTurn }
 }

@@ -46,7 +46,15 @@ func (a *App) refreshQueued(key string) {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 		defer cancel()
-		items, err := src.Queued(ctx, key)
+		var snap store.QueueSnapshot
+		var err error
+		if reader, ok := src.(interface {
+			QueueSnapshot(context.Context, string) (store.QueueSnapshot, error)
+		}); ok {
+			snap, err = reader.QueueSnapshot(ctx, key)
+		} else {
+			snap.Items, err = src.Queued(ctx, key)
+		}
 		a.onMain(func() {
 			if request != a.queueReadID {
 				return
@@ -59,7 +67,8 @@ func (a *App) refreshQueued(key string) {
 				a.refreshQueued(key)
 				return
 			}
-			a.applyQueued(key, items)
+			a.approvalKey, a.approvalMode = key, snap.Approval
+			a.applyQueued(key, snap.Items)
 			a.win.Invalidate()
 		})
 	}()

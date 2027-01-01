@@ -170,12 +170,9 @@ test('search results retain active filters and do not offer an inactive workspac
   assert.match(bar, /全部机器/)
   assert.match(bar, /新建会话/)
   assert.doesNotMatch(bar, /工作空间|看板/)
-  let sheet
-  const { ListTabs: MoreTabs } = component('components/SessionNavigation.tsx', {
-    ...surfaces, '@/components/Sheet': { ...surfaces['@/components/Sheet'], Sheet: ({ children }) => { sheet = children; return null } },
-  })
-  renderToStaticMarkup(createElement(MoreTabs, { mode: 'assistant', unread: 0, bottom: 0 }))
-  assert.match(renderToStaticMarkup(sheet), /看板.*设置/)
+  const { MoreActions } = component('components/SessionNavigation.tsx', surfaces)
+  const actions = renderToStaticMarkup(createElement(MoreActions, { bottom: 0 }))
+  assert.match(actions, /看板.*设置/)
   assert.doesNotMatch(normal, /新建会话|工作空间|看板/)
   assert.match(normal, /待回答，2 条会话/)
   assert.match(normal, /运行中，4 条会话/)
@@ -838,7 +835,38 @@ test('new drafts have direct generation controls while replies keep queue space'
   actions.get('生成设置，model-a，思考等级 高，Fast 已开启')()
   assert.equal(selected.at(-1), 'settings')
   assert.ok(actions.has('排队发送'))
+  assert.ok(actions.has('插话'))
+  render({ session: 'existing', canQueue: true, queueOnly: true, onStop: () => selected.push('stop') })
+  assert.ok(actions.has('排队发送'))
+  assert.ok(!actions.has('插话'))
+  actions.get('停止本轮')()
+  assert.equal(selected.at(-1), 'stop')
   assert.ok(!actions.has('思考等级，高'))
+})
+
+test('live image drafts steer on capable drivers and queue otherwise without losing the image', () => {
+  const drafts = component('lib/composerDrafts.ts', {})
+  const connection = () => true
+  const images = [{ uri: 'file:///draft.png' }]
+  const sent = []
+  const { Composer } = component('components/Composer.tsx', {
+    ...surfaces,
+    'react-native': { ...web, Pressable: props => {
+      if (props.accessibilityState?.busy === false && !props.disabled &&
+          ['插话', '排队发送'].includes(props.accessibilityLabel)) props.onPress()
+      return null
+    } },
+    '@/lib/composerDrafts': drafts,
+    './DraftImages': { AddImages: () => null, DraftImages: () => null },
+  })
+  for (const canSteerImages of [true, false]) {
+    drafts.saveComposerDraft(connection, 's', { text: '', images })
+    renderToStaticMarkup(createElement(Composer, {
+      connection, session: 's', canQueue: true, canSteerImages, sending: false,
+      onSend: (text, queue, attachments) => { sent.push({ queue, attachments }); return Promise.resolve(true) },
+    }))
+  }
+  assert.deepEqual(sent, [{ queue: false, attachments: images }, { queue: true, attachments: images }])
 })
 
 test('new chat speed selection preserves CLI inheritance as a distinct option', () => {
@@ -895,12 +923,13 @@ test('board filters expose selected workspace and time and open their own menus'
   })
   const opened = []
   const html = renderToStaticMarkup(createElement(BoardFilters, {
-    workspace: 'App', time: '近 1 周', open: id => opened.push(id),
+    workspace: 'App', time: '近 1 周', open: id => opened.push(id), columns: true, toggle: () => opened.push('list'),
   }))
   assert.match(html, /筛选工作空间，App/)
   assert.match(html, /筛选更新时间，近 1 周/)
   controls.forEach(button => button.onPress())
-  assert.deepEqual(opened, ['workspace', 'time'])
+  assert.match(html, /切换为列表/)
+  assert.deepEqual(opened, ['workspace', 'time', 'list'])
   const initial = renderToStaticMarkup(createElement(BoardFilters))
   assert.match(initial, /全部工作空间/)
   assert.match(initial, /不限时间/)

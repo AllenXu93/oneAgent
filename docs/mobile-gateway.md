@@ -93,9 +93,9 @@ TLS 保护到连接终止点的传输，网关可以读取正文。会话级加�
 | `POST /v1/sessions/{ref}/turns/{turn}/actions/{action}` | 响应当前托管轮次的审批或问题 | control |
 | `POST /v1/sessions` | 新建会话（支持 `resume/fork/fork_at/name/workspace/worktree`） | control |
 | `GET /v1/machines/{machine}/runs/{request_id}?engine=…` | 查询新建会话的接收结果 | control |
-| `POST /v1/sessions/{ref}/messages` | 发送或排队 | control |
+| `POST /v1/sessions/{ref}/messages` | 默认尝试并入当前轮。`queue=true` 或当前引擎无法接收时排队。`request_id` 只用于识别重试和查询回执 | control |
 | `GET /v1/sessions/{ref}/messages/{request_id}` | 查询续聊的接收结果 | control |
-| `GET /v1/sessions/{ref}/queue` | 从归属机器读取当前排队顺序与可并入状态 | control |
+| `GET /v1/sessions/{ref}/queue` | 读取排队顺序与可并入状态。加 `?controls=1` 时新版执行机返回 `{items, approval, active_turn?}`，旧版仍返回数组 | control |
 | `POST /v1/sessions/{ref}/steer` | 并入正在运行的 turn | control |
 | `POST /v1/sessions/{ref}/remove` | 删除排队消息 | control |
 | `POST /v1/sessions/{ref}/cancel` | 取消当前轮 | control |
