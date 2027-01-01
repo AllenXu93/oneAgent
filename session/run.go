@@ -279,7 +279,9 @@ func (m *Manager) Run(ctx context.Context, p RunParams) (Session, error) {
 	if p.Turn.RuntimeContext == "" {
 		p.Turn.RuntimeContext = m.taskContextFor(ctx, m.opts.Config.Machine, p.Engine, nativeID, "", dir)
 	}
-	if p.Engine == "codex" && m.opts.Config.Codex.Interactive {
+	// Apply the host default only to new sessions, including new forks.
+	// A resumed native thread already has its own permission profile.
+	if p.Engine == "codex" && resumedFrom == "" && !p.Settings.UnsafeBypass && m.opts.Config.Codex.Interactive {
 		p.Settings.Interactive = true
 	}
 	title := engine.PromptTitle(p.Engine, p.Turn.Prompt)

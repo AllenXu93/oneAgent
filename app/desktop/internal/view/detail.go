@@ -699,7 +699,9 @@ func (a *App) conversationTopPadding(c *ui.Context, floating bool) (fixed, inset
 func (a *App) conversationList(c *ui.Context, feedKey string, count int, key func(int) any, isQueued func(int) bool, row func(int)) {
 	a.chatOwner = feedKey
 	a.chat.Key = key
-	a.chat.FollowAnimation = &ui.Smooth
+	// Pin the measured end directly. Streaming text and media can resize
+	// the last row again before a follow animation has settled.
+	a.chat.FollowAnimation = nil
 	if a.scrollToLast {
 		// Opening a session starts at its newest message, not at the top of
 		// its last turn: a long reply should show its end.

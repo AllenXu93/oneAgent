@@ -1,11 +1,13 @@
 import { useLayoutEffect, useRef, useState, type RefObject } from 'react'
-import type { FlatList, LayoutChangeEvent, NativeScrollEvent, NativeSyntheticEvent } from 'react-native'
+import type { FlatList, LayoutChangeEvent, NativeScrollEvent, NativeSyntheticEvent, ViewInstance } from 'react-native'
 
-import { maxPagerHeight, pagerButtonsHeight, pageOffset } from './conversationPaging'
+import { maxPagerHeight, pagerButtonsHeight, pageOffset, previousInput, type PagerTurn } from './conversationPaging'
 
 interface Options<Item> {
   listRef: RefObject<FlatList<Item> | null>
-  turns: readonly { key: string }[]
+  turns: readonly PagerTurn[]
+  firstTurn: number
+  before: number
   view: string
   atBottomRef: RefObject<boolean>
   userMovedRef: RefObject<boolean>
@@ -16,7 +18,7 @@ interface Options<Item> {
 }
 
 export function useConversationPager<Item extends { key: string }>({
-  listRef, turns, view, atBottomRef, userMovedRef, hasOlder, olderError, loadOlder, setNewAt,
+  listRef, turns, view, firstTurn, before, atBottomRef, userMovedRef, hasOlder, olderError, loadOlder, setNewAt,
 }: Options<Item>) {
   const position = useRef({ offset: 0, content: 0, height: 0 })
   const [height, setHeight] = useState(0)
@@ -25,11 +27,17 @@ export function useConversationPager<Item extends { key: string }>({
   const [showJump, setShowJump] = useState(false)
   const dragging = useRef(false)
   const retry = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
-  const target = useRef<string | null>(null)
+  const target = useRef<{ key: string; attempts: number } | null>(null)
+  const viewport = useRef<ViewInstance>(null)
+  const [promptRefs] = useState(() => new Map<string, ViewInstance>())
+  const pendingHistory = useRef<{ before: number; firstKey: string } | null>(null)
+  const align = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
 
   function cancelJump() {
     dragging.current = false
     clearTimeout(retry.current)
+    clearTimeout(align.current)
+    pendingHistory.current = null
     target.current = null
   }
 
@@ -106,41 +114,99 @@ export function useConversationPager<Item extends { key: string }>({
     listRef.current?.scrollToOffset({ offset, animated: false })
   }
 
-  function jumpToTurn(index: number) {
-    if (index === 0) {
-      if (position.current.offset <= 1) {
-        if (hasOlder) earlier()
-        return
-      }
+  function promptTop(key: string) {
+    const rect = promptRefs.get(key)?.getBoundingClientRect()
+    if (rect?.height && viewport.current) return rect.top - viewport.current.getBoundingClientRect().top
+  }
+
+  function alignInput(y: number) {
+    beginReading()
+    const offset = Math.max(0, position.current.offset + y - 8)
+    position.current.offset = offset
+    setAtStart(offset <= 1)
+    listRef.current?.scrollToOffset({ offset, animated: false })
+  }
+
+  function previous() {
+    const input = previousInput(turns, firstTurn, promptTop)
+    if (input) {
+      if (input.y !== undefined) alignInput(input.y)
+      else jumpToTurn(input.index, input.key)
+    } else if (hasOlder && turns.length) {
       beginReading()
+      pendingHistory.current = { before, firstKey: turns[0].key }
+      void loadOlder()
+    }
+  }
+
+  // A prepend moves every index. Only search newly loaded rows and only
+  // after the cursor changes, so an incoming reply cannot trigger a jump.
+  useLayoutEffect(() => {
+    const pending = pendingHistory.current
+    if (!pending) return
+    if (!olderError && pending.before === before) return
+    pendingHistory.current = null
+    if (olderError) return
+    const boundary = turns.findIndex(turn => turn.key === pending.firstKey)
+    if (boundary <= 0) return
+    const input = previousInput(turns.slice(0, boundary), boundary, () => undefined)
+    if (input) jumpToTurn(input.index, input.key)
+  })
+
+  function jumpToTurn(index: number, input?: string) {
+    const turn = turns[index]
+    if (!turn) return
+    beginReading()
+    if (index === 0 && !input) {
       position.current.offset = 0
       setAtStart(true)
       listRef.current?.scrollToOffset({ offset: 0, animated: false })
       return
     }
-    if (!turns[index]) return
-    beginReading()
-    target.current = turns[index].key
+    target.current = { key: turn.key, attempts: 0 }
     listRef.current?.scrollToIndex({ index, animated: false })
+    if (input) {
+      // Virtualized rows have no geometry until mounted. Locate the actual
+      // bubble after the coarse row jump, even for a steer deep inside it.
+      const pending = target.current
+      let tries = 0
+      const settle = () => {
+        if (target.current !== pending) return
+        const y = promptTop(input)
+        if (y !== undefined) alignInput(y)
+        else if (++tries < 6) align.current = setTimeout(settle, 90)
+      }
+      align.current = setTimeout(settle, 90)
+    }
   }
 
   function onScrollToIndexFailed({ index, averageItemLength }: { index: number; averageItemLength: number }) {
-    // Variable-height turns outside the measured window need an approximate
-    // first jump. Retry once, only if prepending history hasn't moved the turn.
-    const key = target.current
-    listRef.current?.scrollToOffset({ offset: index * averageItemLength, animated: false })
-    if (!key || turns[index]?.key !== key) return
-    target.current = null
+    // Use estimates only to mount an unmeasured row. Resolve its key again
+    // after each batch, since older history may have arrived in between.
+    const pending = target.current
+    const list = listRef.current
+    if (!pending || !list || list.props.data?.[index]?.key !== pending.key || pending.attempts >= 3) return
+    if (pending.attempts++ === 0) list.scrollToOffset({ offset: index * averageItemLength, animated: false })
+    clearTimeout(retry.current)
     retry.current = setTimeout(() => {
-      if (listRef.current?.props.data?.[index]?.key === key) {
-        listRef.current.scrollToIndex({ index, animated: false })
+      if (target.current !== pending || listRef.current !== list) return
+      const data = list.props.data
+      if (!data) return
+      for (let i = 0; i < data.length; i++) {
+        if (data[i].key !== pending.key) continue
+        list.scrollToIndex({ index: i, animated: false })
+        return
       }
     }, 120)
   }
 
   function onScroll({ nativeEvent }: NativeSyntheticEvent<NativeScrollEvent>) {
     const { contentOffset, layoutMeasurement, contentSize } = nativeEvent
-    if (!userMovedRef.current) return
+    if (!userMovedRef.current) {
+      // A confirmed native scroll needs no second correction during streaming.
+      if (Math.abs(contentOffset.y - position.current.offset) <= 1) clearTimeout(retry.current)
+      return
+    }
     const end = Math.max(0, contentSize.height - layoutMeasurement.height)
     const y = Math.min(end, Math.max(0, contentOffset.y))
     // Android may report the new viewport before onLayout. An unchanged
@@ -154,16 +220,16 @@ export function useConversationPager<Item extends { key: string }>({
     setShowJump(!atBottomRef.current)
     if (atBottomRef.current) setNewAt(null)
     // Keyboard and layout notifications can repeat the same offset.
-    if (hasOlder && y < 160 && y < previous.offset && !olderError && !atBottomRef.current) void loadOlder()
+    if (dragging.current && hasOlder && y < 160 && y < previous.offset && !olderError && !atBottomRef.current) void loadOlder()
   }
 
   function endDrag(event: NativeSyntheticEvent<NativeScrollEvent>) {
-    dragging.current = false
     onScroll(event)
+    dragging.current = false
   }
 
   return {
-    showJump, earlier,
+    showJump, earlier, viewport, promptRefs,
     onOutgoing() {
       // The footer can grow while the POST is still in flight. Follow that
       // layout immediately, then leave any subsequent drag in control.
@@ -176,7 +242,7 @@ export function useConversationPager<Item extends { key: string }>({
     visible: height >= pagerButtonsHeight && (overflow || hasOlder),
     controls: {
       height, count: turns.length, canGoUp: !atStart || hasOlder, canGoDown: showJump,
-      onPage: page, onTurn: jumpToTurn, onLatest: () => followEnd(true),
+      onPage: page, onTurn: jumpToTurn, onPreviousInput: previous, onLatest: () => followEnd(true),
     },
     listProps: {
       // FlatList needs each scroll position to render the next batch of a

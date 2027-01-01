@@ -201,3 +201,19 @@ test('a malformed queue snapshot cannot remove the local queue or expose unsuppo
   row.steerable = false
   assert.deepEqual((await api.queue(gateway, 'fake', ref)).result, [row])
 })
+
+test('interactive startup selects a distinct route and replies send scoped choices or a decision', async t => {
+  const sent = []
+  t.mock.method(globalThis, 'fetch', async (url, init) => {
+    sent.push([new URL(url).pathname, JSON.parse(init.body)])
+    return new Response('{}', { status: 200 })
+  })
+  await api.create(gateway, 'fake', create.input)
+  await api.create(gateway, 'fake', { ...create.input, interactive: true })
+  assert.deepEqual(sent.slice(0, 2), [['/v1/sessions', create.input], ['/v1/sessions/interactive', create.input]])
+  for (const payload of [{ answers: { q: '补充' }, choices: { q: ['A','B'] } }, { decision: 'decline' }]) {
+    await api.replyAction(gateway, 'fake', ref, 'turn-a', 'action-b', payload)
+    assert.match(sent.at(-1)[0], /\/turns\/turn-a\/actions\/action-b$/)
+    assert.deepEqual(sent.at(-1)[1], payload)
+  }
+})

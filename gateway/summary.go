@@ -36,6 +36,7 @@ func (g *Gateway) foldedHistory(w http.ResponseWriter, r *http.Request, p fleet.
 		if err != nil {
 			return err
 		}
+		displayTurn(p.Ref.Engine, turn)
 		writeJSON(w, http.StatusOK, store.Transcript{Session: row.Address, Status: row.Status, Turn: turn})
 		return nil
 	}
@@ -62,8 +63,31 @@ func (g *Gateway) foldedHistory(w http.ResponseWriter, r *http.Request, p fleet.
 		budget = 512 << 10
 	}
 	page.Turns = turnview.SummarizePage(turns, p.Before == 0, budget)
+	displayRows(p.Ref.Engine, page.Turns)
 	page.ResultSummaries = g.historyResults(ctx, p.Ref, page.Events)
 	page.Events = nil
 	writeJSON(w, http.StatusOK, page)
 	return nil
+}
+
+func displayTurn(id string, turn *turnview.Turn) {
+	if turn == nil {
+		return
+	}
+	for _, b := range turn.Blocks {
+		if b.Kind == turnview.BlockUser {
+			b.UserDisplay = engine.DisplayPrompt(id, b.Text, b.Parts)
+		}
+	}
+}
+
+func displayRows(id string, rows []turnview.TurnView) {
+	for i := range rows {
+		row := &rows[i]
+		row.UserDisplay = engine.DisplayPrompt(id, row.User, row.UserParts)
+		for j := range row.Steers {
+			s := &row.Steers[j]
+			s.UserDisplay = engine.DisplayPrompt(id, s.Text, s.Parts)
+		}
+	}
 }

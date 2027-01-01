@@ -13,10 +13,11 @@ interface Props {
   canGoDown: boolean
   onPage: (direction: -1 | 1) => void
   onTurn: (index: number) => void
+  onPreviousInput: () => void
   onLatest: () => void
 }
 
-export function ConversationPager({ height, count, first, canGoUp, canGoDown, onPage, onTurn, onLatest }: Props) {
+export function ConversationPager({ height, count, first, canGoUp, canGoDown, onPage, onTurn, onPreviousInput, onLatest }: Props) {
   const { c } = useTheme()
   const [preview, setPreview] = useState<number | null>(null)
   const ticks = Math.min(count, pagerTickLimit)
@@ -32,11 +33,11 @@ export function ConversationPager({ height, count, first, canGoUp, canGoDown, on
       <Pressable
         accessibilityRole="button"
         accessibilityLabel={up ? '向上翻一屏' : '向下翻一屏'}
-        accessibilityHint={up ? '长按回到已加载的开头' : '长按回到最新'}
+        accessibilityHint={up ? '长按跳到上一条我发的消息' : '长按回到最新'}
         accessibilityState={{ disabled: !enabled }}
         disabled={!enabled}
         onPress={() => onPage(direction)}
-        onLongPress={up ? () => onTurn(0) : onLatest}
+        onLongPress={up ? onPreviousInput : onLatest}
         style={styles.button}
       >
         {({ pressed }) => (

@@ -166,6 +166,7 @@ func (g *Gateway) refreshStreamWatch(ctx context.Context, w *streamWatch) (strea
 			if readErr != nil {
 				return streamMessage{}, false, readErr
 			}
+			displayTurn(w.ref.Engine, turn)
 			w.turn = turn
 			msg = w.turnMessage(page.Status, page.Next)
 			msg.Turn = turn
@@ -197,6 +198,7 @@ func (g *Gateway) refreshStreamWatch(ctx context.Context, w *streamWatch) (strea
 		msg.HasEarlier, msg.Previous = &page.HasEarlier, page.Previous
 		msg.Events = shown
 	}
+	w.decoratePrompts(&msg)
 	w.shown, w.next, w.status, w.initialized = shown, page.Next, page.Status, true
 	return msg, true, nil
 }
@@ -249,6 +251,7 @@ func (w *streamWatch) foldMessage(status string, next int64, reset bool) (stream
 	statusChanged := status != w.status
 	if w.view == session.ViewSummary {
 		summaries := turnview.Summarize(turns)
+		displayRows(w.ref.Engine, summaries)
 		changed := reset || statusChanged || !reflect.DeepEqual(w.summaries, summaries)
 		w.summaries = summaries
 		msg.Turns = summaries
@@ -265,6 +268,7 @@ func (w *streamWatch) foldMessage(status string, next int64, reset bool) (stream
 		msg.Turn = w.turn
 		return msg, statusChanged, nil
 	}
+	displayTurn(w.ref.Engine, turn)
 	changed := reset || statusChanged || !reflect.DeepEqual(w.turn, turn)
 	w.turn = turn
 	msg.Turn = turn
@@ -333,7 +337,40 @@ func (g *Gateway) resumeWindow(ctx context.Context, w *streamWatch, window fleet
 		Status: page.Status, ResumedFrom: base.Cursor, Next: page.Next,
 	}
 	appendChanges(&msg, old, shown)
+	w.decoratePrompts(&msg)
 	return msg, true, nil
+}
+
+// Keep the raw history and the watch comparison base byte-for-byte intact.
+// Only decorate changed user messages, not the whole window on every delta.
+func displayEvents(id string, events []engine.Event) []engine.Event {
+	var cloned bool
+	for i, e := range events {
+		if e.Type != engine.TypeUser {
+			continue
+		}
+		if d := engine.DisplayPrompt(id, e.Text, e.Parts); d != nil {
+			if !cloned {
+				events = slices.Clone(events)
+				cloned = true
+			}
+			events[i].UserDisplay = d
+		}
+	}
+	return events
+}
+
+func (w *streamWatch) decoratePrompts(msg *streamMessage) {
+	if w.view != session.ViewDefault && w.view != session.ViewChat {
+		return
+	}
+	msg.Events = displayEvents(w.ref.Engine, msg.Events)
+	for i := range msg.Updates {
+		e := &msg.Updates[i].Event
+		if e.Type == engine.TypeUser {
+			e.UserDisplay = engine.DisplayPrompt(w.ref.Engine, e.Text, e.Parts)
+		}
+	}
 }
 
 func appendChanges(msg *streamMessage, old, shown []engine.Event) {

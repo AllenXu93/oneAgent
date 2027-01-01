@@ -35,6 +35,7 @@ var contract = []struct {
 	{"../app/mobile/src/lib/api.ts", "Ref", store.Ref{}},
 	{"../app/mobile/src/lib/api.ts", "Session", store.Session{}},
 	{"../app/mobile/src/lib/api.ts", "Usage", engine.TokenUsage{}},
+	{"../app/mobile/src/lib/api.ts", "PromptDisplay", engine.PromptDisplay{}},
 	{"../app/mobile/src/lib/api.ts", "TranscriptEvent", engine.Event{}},
 	{"../app/mobile/src/lib/api.ts", "Transcript", store.Transcript{}},
 	{"../app/mobile/src/lib/api.ts", "WorkspaceMember", store.WorkspaceRef{}},
@@ -54,6 +55,7 @@ var contract = []struct {
 // clientOnly names fields a client adds to a served type for what it draws
 // itself. They never travel on the wire, so Go has nothing to match.
 var clientOnly = map[string]bool{
+	"../app/mobile/src/lib/api.ts:NewSession.interactive":  true, // selects the route, never part of RunRequest
 	"../app/mobile/src/lib/api.ts:TranscriptEvent.pending": true,
 }
 

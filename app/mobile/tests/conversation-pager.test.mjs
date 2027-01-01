@@ -6,12 +6,12 @@ import { component } from './component.mjs'
 
 const paging = component('lib/conversationPaging.ts', {})
 
-function pagerFixture(contentFirst = false) {
+function pagerFixture(contentFirst = false, firstTurn = 0) {
   const { useConversationPager } = component('lib/useConversationPager.ts', { './conversationPaging': paging })
   const calls = []
   const atBottomRef = { current: true }
   const userMovedRef = { current: false }
-  const turns = Array.from({ length: 24 }, (_, i) => ({ key: 'turn-' + i }))
+  const turns = Array.from({ length: 24 }, (_, i) => ({ key: 'turn-' + i, blocks: [{ kind: 'user' }] }))
   const list = {
     props: { data: turns },
     scrollToOffset: ({ offset }) => calls.push(offset),
@@ -20,7 +20,7 @@ function pagerFixture(contentFirst = false) {
   let pager
   function Probe() {
     pager = useConversationPager({
-      listRef: { current: list }, turns, userMovedRef, atBottomRef, view: 'default',
+      listRef: { current: list }, turns, firstTurn, before: 50, userMovedRef, atBottomRef, view: 'default',
       setNewAt: () => {}, hasOlder: true, olderError: '', loadOlder: async () => calls.push('older'),
     })
     return null
@@ -31,7 +31,7 @@ function pagerFixture(contentFirst = false) {
   if (contentFirst) content(2600)
   layout(600)
   if (!contentFirst) content(2600)
-  return { ...pager, atBottomRef, calls, layout, content }
+  return { ...pager, atBottomRef, calls, layout, content, list }
 }
 
 function scrollEvent(y, height = 600, content = 2600) {
@@ -212,4 +212,79 @@ test('outgoing bubble follows from history immediately and a later drag takes co
   listProps.onScrollEndDrag(scrollEvent(1200, 600, 2700))
   content(2800)
   assert.deepEqual(calls, [2000, 2100])
+})
+
+test('history prepend keeps the requested turn and a stale failure cannot hijack a page', t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const { controls, listProps, calls, list } = pagerFixture()
+  const failure = { index: 8, averageItemLength: 80 }
+  controls.onTurn(8)
+  listProps.onScrollToIndexFailed(failure)
+  list.props.data = [{ key: 'earlier' }, ...list.props.data]
+  t.mock.timers.tick(140)
+  assert.equal(calls.at(-1), 'turn-9')
+  controls.onTurn(0)
+  listProps.onScroll(scrollEvent(0))
+  listProps.onScrollToIndexFailed(failure)
+  t.mock.timers.tick(300)
+  assert.equal(calls.at(-1), 0)
+  assert.ok(!calls.includes('older'))
+})
+
+test('a confirmed scroll never repeats on the next layout batch', t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const { calls, listProps } = pagerFixture()
+  listProps.onScroll(scrollEvent(2000))
+  t.mock.timers.tick(300)
+  assert.deepEqual(calls, [2000])
+})
+
+const frame = top => ({ getBoundingClientRect: () => ({ top, height: 60 }) })
+
+test('holding up finds the preceding user bubble inside a long turn, including image steers', () => {
+  const { controls, viewport, promptRefs, calls, list, atBottomRef } = pagerFixture(false, 2)
+  list.props.data[2].blocks.push({ kind: 'assistant' }, { kind: 'user', parts: [{ type: 'image' }] }, { kind: 'assistant' })
+  viewport.current = frame(120)
+  promptRefs.set('0:turn-2', frame(-880))
+  promptRefs.set('1:turn-2', frame(-80))
+  controls.onPreviousInput()
+  assert.equal(atBottomRef.current, false)
+  assert.equal(calls.at(-1), 1792)
+  promptRefs.set('0:turn-2', frame(-672))
+  promptRefs.set('1:turn-2', frame(128))
+  controls.onPreviousInput()
+  assert.equal(calls.at(-1), 992)
+  controls.onLatest()
+  assert.equal(calls.at(-1), 2000)
+})
+
+test('holding up skips reply-only turns and aligns the last input once a virtualized row mounts', t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const { controls, viewport, promptRefs, calls, list, listProps } = pagerFixture(false, 4)
+  viewport.current = frame(80)
+  promptRefs.set('0:turn-4', frame(88))
+  list.props.data[3].blocks = [{ kind: 'assistant' }]
+  list.props.data[2].blocks.push({ kind: 'user' })
+  controls.onPreviousInput()
+  assert.equal(calls.at(-1), 'turn-2')
+  listProps.onScroll(scrollEvent(600))
+  promptRefs.set('1:turn-2', frame(320))
+  t.mock.timers.tick(600)
+  assert.equal(calls.at(-1), 832)
+})
+
+test('a new drag cancels pending input alignment and the oldest visible input requests history', t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const { controls, viewport, promptRefs, calls, listProps } = pagerFixture(false, 1)
+  viewport.current = frame(0)
+  controls.onPreviousInput()
+  listProps.onScrollBeginDrag()
+  promptRefs.set('0:turn-0', frame(90))
+  t.mock.timers.tick(700)
+  assert.deepEqual(calls, [2000, 'turn-0'])
+  const oldest = pagerFixture()
+  oldest.viewport.current = frame(0)
+  oldest.promptRefs.set('0:turn-0', frame(8))
+  oldest.controls.onPreviousInput()
+  assert.equal(oldest.calls.at(-1), 'older')
 })

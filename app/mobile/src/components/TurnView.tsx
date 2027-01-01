@@ -1,5 +1,5 @@
-import { memo, useEffect, useMemo, useState, type ReactNode } from 'react'
-import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native'
+import { memo, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react'
+import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View, type ViewInstance } from 'react-native'
 import {
   ChevronRight,
   ChevronUp,
@@ -17,6 +17,7 @@ import {
   TriangleAlert,
 } from 'lucide-react-native'
 
+import { inputKey } from '@/lib/conversationPaging'
 import type { TranscriptEvent } from '@/lib/api'
 import { useSingleFlight } from '@/lib/polling'
 import { detailBlocks, type StoredTurn, type SummaryRow } from '@/lib/summary'
@@ -34,9 +35,12 @@ import {
   type TurnBlock,
   type TurnTool,
 } from '@/lib/turns'
-import { CopyText } from './CopyText'
+import { useFileLinks } from '@/lib/fileLinkContext'
+import { fileTargetAtLine } from '@/lib/fileLinks'
+import { legacyReply, messageText } from '@/lib/promptDisplay'
+import { MessageActions } from './CopyText'
 import { DraftImages } from './DraftImages'
-import { MessageParts } from './ResultMedia'
+import { MessageParts, ResultMediaContext } from './ResultMedia'
 import { TurnResultsEntry } from './TurnResults'
 
 const outputLimit = 20_000
@@ -403,15 +407,37 @@ function Trace({ turn, hidden, expand, detailState }: {
   )
 }
 
-function UserBlock({ block, turnID }: { block: TurnBlock; turnID?: string }) {
-  const { c, display } = useTheme()
+type PromptRefs = Map<string, ViewInstance>
+
+function UserBlock({ block, turnID, anchor, promptRefs }: {
+  block: TurnBlock
+  turnID?: string
+  anchor: string
+  promptRefs?: PromptRefs
+}) {
+  const { c } = useTheme()
+  const links = useFileLinks()
+  const media = useContext(ResultMediaContext)
+  const legacy = !block.display && media?.connection.session.engine === 'codex'
+  const body = block.display ?? block
+  const text = legacy ? legacyReply(body.text ?? '') : body.text ?? ''
+  const parts = legacy ? body.parts?.map(p => p.type === 'text' && p.text ? { ...p, text: legacyReply(p.text) } : p) : body.parts
+  const register = useCallback((node: ViewInstance | null) => {
+    if (node) promptRefs?.set(anchor, node)
+    else promptRefs?.delete(anchor)
+  }, [anchor, promptRefs])
   return (
-    <View style={styles.userWrap}>
+    <View style={styles.userWrap} collapsable={false} ref={register}>
       <View style={[styles.userBubble, { backgroundColor: c.bubble }]}>
-        <MessageParts parts={block.parts} text={block.text ?? ''} turnID={turnID}
-          renderText={value => value ? <Text selectable style={[styles.body, { color: c.text, fontSize: display.size, lineHeight: Math.round(display.size * 1.5) }]}>{value}</Text> : null} />
+        {block.display?.files?.map(path => {
+          const target = links && fileTargetAtLine(path, links.cwd)
+          return <Text selectable key={path} style={{ color: target ? c.accent : c.text }}
+            onPress={target ? () => links?.open(target) : undefined}>{path}</Text>
+        })}
+        <MessageParts parts={parts} text={text} turnID={turnID} />
       </View>
       <View style={styles.stampRow}>
+        <MessageActions text={messageText(text, parts)} label="复制消息" />
         <Text style={[styles.stamp, { color: c.muted }]}>{clock(block.time)}</Text>
       </View>
     </View>
@@ -435,7 +461,8 @@ function ErrorBlock({ block }: { block: TurnBlock }) {
 
 // TurnRow draws one turn: the messages that are the conversation, and the
 // single fold that holds the work between them.
-function TurnRowBase({ turn: source, result, loadDetail, loadReply }: {
+function TurnRowBase({ turn: source, result, loadDetail, loadReply, promptRefs }: {
+  promptRefs?: PromptRefs
   turn: Turn
   result?: TurnResult
   loadDetail?: (row: SummaryRow, signal: AbortSignal) => Promise<StoredTurn | undefined>
@@ -470,25 +497,36 @@ function TurnRowBase({ turn: source, result, loadDetail, loadReply }: {
   const at = traceAt(turn, parts.hidden, parts.final)
   const trace = <Trace key="trace" turn={turn} hidden={parts.hidden} expand={expand} detailState={detailState} />
   const rows: ReactNode[] = []
+  // Hidden tool calls can disappear when the settled summary replaces a
+  // live turn. They must not change the keys of messages around them.
+  const shownImages = new Set<string>()
+  for (const block of parts.visible) {
+    for (const part of block.parts ?? []) {
+      if (part.type === 'image' && part.attachment_id) shownImages.add(part.attachment_id)
+    }
+  }
+  let userIndex = 0
+  let assistantIndex = 0
   turn.blocks.forEach((block, index) => {
     if (index === at) rows.push(trace)
     if (!parts.visible.has(block)) return
     switch (block.kind) {
-      case 'user':
-        rows.push(<UserBlock key={`user-${index}`} block={block} turnID={turn.id} />)
+      case 'user': {
+        const anchor = inputKey(turn.key, userIndex++)
+        rows.push(<UserBlock key={anchor} anchor={anchor} promptRefs={promptRefs} block={block} turnID={turn.id} />)
         break
+      }
       case 'assistant': {
         const turnID = block === parts.final ? turn.id : undefined
-        const replyText = block.parts?.length
-          ? block.parts.flatMap(part => part.type === 'text' && part.text ? [part.text] : []).join('\n\n')
-          : block.text ?? ''
+        const replyText = messageText(block.text, block.parts)
         rows.push(
-          <View key={`assistant-${index}`} style={styles.assistant}>
+          <View key={`assistant-${assistantIndex++}`} style={styles.assistant}>
             <MessageParts parts={block.parts} text={block.text ?? ''} turnID={turn.id} />
             <TurnResultsEntry
               turnID={turnID}
               result={turnID ? result : undefined}
-              copyAction={replyText && !(expand && row?.reply_truncated) ? <CopyText text={replyText} label="复制回复" /> : undefined}
+              shownImages={shownImages}
+              copyAction={replyText && !(expand && row?.reply_truncated) ? <MessageActions text={replyText} label="复制回复" /> : undefined}
               stamp={clock(block.time)}
               canShare={!turn.running}
             />
@@ -503,7 +541,7 @@ function TurnRowBase({ turn: source, result, loadDetail, loadReply }: {
   })
   if (at >= turn.blocks.length) rows.push(trace)
   if (turn.id && !parts.final) {
-    rows.push(<TurnResultsEntry key="results" turnID={turn.id} result={result} />)
+    rows.push(<TurnResultsEntry key="results" turnID={turn.id} result={result} shownImages={shownImages} />)
   }
   if (!rows.length) return null
   return <View style={styles.turn}>{rows}</View>
@@ -514,7 +552,7 @@ function TurnRowBase({ turn: source, result, loadDetail, loadReply }: {
 export const TurnRow = memo(
   TurnRowBase,
   (prev, next) =>
-    prev.loadDetail === next.loadDetail && prev.loadReply === next.loadReply && prev.turn.summary === next.turn.summary &&
+    prev.promptRefs === next.promptRefs && prev.loadDetail === next.loadDetail && prev.loadReply === next.loadReply && prev.turn.summary === next.turn.summary &&
     prev.turn.running === next.turn.running && prev.result === next.result && sameEvents(prev.turn.events, next.turn.events),
 )
 
