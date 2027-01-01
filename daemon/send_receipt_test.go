@@ -147,6 +147,15 @@ func TestConcurrentNativePromptsDoNotInheritManagedTurn(t *testing.T) {
 }
 
 func TestQueuedRemoteSendResumesAStoppedNativeConversation(t *testing.T) {
+	testStoppedApproval(t, true)
+}
+
+func TestFleetStoppedApproval(t *testing.T) {
+	testStoppedApproval(t, false)
+}
+
+func testStoppedApproval(t *testing.T, remote bool) {
+	t.Helper()
 	t.Setenv("HOME", t.TempDir())
 	dir := t.TempDir()
 	bin := filepath.Join(dir, "claude")
@@ -158,7 +167,7 @@ func TestQueuedRemoteSendResumesAStoppedNativeConversation(t *testing.T) {
 	t.Setenv("FAKE_ARGS", argsFile)
 	f, db := newTestFleet(t, nil)
 	ctx := t.Context()
-	started, err := f.NewSession(ctx, FleetNewSession{Engine: "claude", Dir: dir, Text: "hang", RequestID: "create_stoppable_run"})
+	started, err := f.NewSession(ctx, FleetNewSession{Engine: "claude", Dir: dir, Text: "hang", Interactive: true, RequestID: "create_stoppable_run"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -178,6 +187,19 @@ func TestQueuedRemoteSendResumesAStoppedNativeConversation(t *testing.T) {
 	if err = db.RecordManaged(ctx, key, started.ManagedID, stopped.Status, stopped.IncompleteReason, ""); err != nil {
 		t.Fatal(err)
 	}
+	if !remote {
+		_, _ = f.List(ctx)
+		sent, err := f.Send(ctx, FleetSend{Key: started.Key, Text: "desktop follow-up"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _, _ = f.manager.Stop(ctx, sent.ManagedID) }()
+		next, err := f.manager.Get(ctx, sent.ManagedID)
+		if err != nil || !next.Interactive {
+			t.Fatalf("desktop resumed without approval: %+v %v", next, err)
+		}
+		return
+	}
 	command := store.Command{Kind: "send_message", Engine: key.Engine, NativeID: key.NativeID, Text: "scheduled follow-up", Queue: true}
 	command.Version = command.RequiredVersion()
 	payload, _ := json.Marshal(command)
@@ -189,7 +211,12 @@ func TestQueuedRemoteSendResumesAStoppedNativeConversation(t *testing.T) {
 	}
 	waitFor(t, ctx, "CLI resumed", func() bool {
 		data, err := os.ReadFile(argsFile)
-		return err == nil && strings.Contains(string(data), "--resume native-1")
+		for _, line := range strings.Split(string(data), "\n") {
+			if err == nil && strings.Contains(line, "--resume native-1") && strings.Contains(line, "--permission-prompt-tool stdio") {
+				return true
+			}
+		}
+		return false
 	})
 }
 

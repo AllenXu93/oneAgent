@@ -34,3 +34,53 @@ func TestSetApprovalAndSnapshot(t *testing.T) {
 		t.Fatal(snap, err)
 	}
 }
+
+func TestStoppedApprovalBoundToOriginalConversation(t *testing.T) {
+	s := Session{Engine: "codex", CWD: "/repo", NativeID: "original", Status: StatusCancelled, Binary: "/bin/original"}
+	original := RunParams{Engine: "codex", CWD: "/repo", Resume: "original", Settings: SessionSettings{Model: "selected"}}
+	for _, mode := range []string{"no-tools", "interactive", "default", "bypass"} {
+		if err := s.SessionSettings.SetApproval(s.Engine, mode); err != nil {
+			t.Fatal(err)
+		}
+		p := original
+		if err := s.restoreApproval(&p); err != nil {
+			t.Fatal(err)
+		}
+		if p.Settings.Model != "selected" || p.Settings.UnsafeBypass != (mode == "bypass") || p.Settings.Interactive != (mode == "interactive") || p.Settings.NoTools != (mode == "no-tools") {
+			t.Fatal(mode, p)
+		}
+		if mode == "bypass" && p.Bin != s.Binary {
+			t.Fatal("changed executable")
+		}
+	}
+	for _, change := range []func(*RunParams){
+		func(p *RunParams) { p.Resume = "other" },
+		func(p *RunParams) { p.Engine = "claude" },
+		func(p *RunParams) { p.Fork = true },
+		func(p *RunParams) { p.CWD = "/other" },
+		func(p *RunParams) { p.Worktree = "another" },
+	} {
+		p := original
+		change(&p)
+		if err := s.restoreApproval(&p); err == nil || p.Settings.UnsafeBypass {
+			t.Fatal("inherited grant across targets", p)
+		}
+	}
+}
+
+func TestStoppedApprovalRetainsDefaultOrigin(t *testing.T) {
+	for _, origin := range []string{"", "original"} {
+		s := Session{Engine: "codex", CWD: "/repo", NativeID: "original", Status: StatusCancelled, ResumedFrom: origin}
+		want := s.ApprovalMode()
+		for range 2 {
+			p := RunParams{Engine: s.Engine, CWD: s.CWD, Resume: s.NativeID}
+			if err := s.restoreApproval(&p); err != nil {
+				t.Fatal(err)
+			}
+			s.SessionSettings, s.ResumedFrom = p.Settings, p.Resume
+			if s.ApprovalMode() != want {
+				t.Fatalf("after restart %s became %s", want, s.ApprovalMode())
+			}
+		}
+	}
+}

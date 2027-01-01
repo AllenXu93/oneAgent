@@ -198,7 +198,7 @@ func (f *Fleet) continueSend(ctx context.Context, req FleetSend, r fleetRoute, r
 		if !errors.Is(err, session.ErrStopped) || r.native == "" || r.cwd == "" {
 			return FleetSendResult{}, err
 		}
-		started, runErr := f.manager.Run(ctx, session.RunParams{
+		started, runErr := f.manager.ResumeStopped(ctx, r.managed, session.RunParams{
 			Engine: r.engine, CWD: r.cwd, Resume: r.native, Force: true,
 			AcceptOnLaunch: req.RequestID != "",
 			Settings:       session.SessionSettings{Model: req.Model, Effort: req.Effort},

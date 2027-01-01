@@ -123,7 +123,7 @@ func (w *worker) runTurn(ctx context.Context, session Session, active ActiveTurn
 		Resume: session.NativeID, Prompt: active.Prompt, Images: active.Images, Env: env, Dir: dir, Name: session.Name,
 		RuntimeContext: runtimeCtx, ServiceTier: active.ServiceTier,
 		AdditionalDirs:    additionalDirs,
-		NativePermissions: session.ResumedFrom != "" && session.NativeID == session.ResumedFrom,
+		NativePermissions: session.nativePermissions(),
 		// Managed turns always ask for deltas; the worker publishes them to
 		// followers and never writes them into the transcript.
 		Deltas: true,
