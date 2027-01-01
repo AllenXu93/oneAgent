@@ -35,6 +35,7 @@ export function awaitingNextTurn(echoes: Echo[], latest?: Turn): boolean {
 // Queued is a message waiting behind the running turn. The turn ID is what
 // steer and remove act on.
 export interface Queued {
+  missingImages?: boolean
   turnID: string
   text: string
   steerable: boolean
@@ -117,6 +118,7 @@ export function reconcileQueue(
   session: string,
   rows: QueueEntry[],
   events: TranscriptEvent[],
+  saved?: (turn: string) => Pick<Queued, 'images' | 'text'> | undefined,
 ) {
   const local = new Map(current.session === session ? current.items.map(item => [item.turnID, item]) : [])
   const seen = new Set<string>()
@@ -124,10 +126,13 @@ export function reconcileQueue(
   for (const row of rows) {
     if (!row.turn_id || seen.has(row.turn_id)) continue
     seen.add(row.turn_id)
+    const draft = local.get(row.turn_id) ?? saved?.(row.turn_id)
+    const images = draft?.images ?? []
     items.push({
       turnID: row.turn_id,
-      text: row.text || '',
-      images: local.get(row.turn_id)?.images ?? [],
+      text: draft?.text ?? row.text ?? '',
+      images,
+      ...(row.has_images && !images.length && { missingImages: true }),
       steerable: !!row.steerable && !row.separate_turn,
     })
   }

@@ -108,6 +108,10 @@ func (s *Store) QuerySessions(ctx context.Context, q store.SessionQuery) ([]stor
 		return fmt.Sprintf("$%d", len(args))
 	}
 	where := `parent = ''`
+	if q.LinkID != "" {
+		id := arg(q.LinkID)
+		where += ` AND (native_id = ` + id + ` OR managed_id = ` + id + ` OR (engine || ':' || native_id) = ` + id + ` OR (machine || ':' || engine || ':' || native_id) = ` + id + `)`
+	}
 	if q.Machine != "" {
 		where += ` AND machine = ` + arg(q.Machine)
 	}

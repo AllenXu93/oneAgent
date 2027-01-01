@@ -65,7 +65,15 @@ export interface Usage {
 // "chat" is only what was said and "full" adds thinking and tool input/output.
 export type TranscriptView = 'default' | 'chat' | 'full'
 
+export interface SessionWatch {
+  session: string
+  turn?: string
+  status: string
+  error?: string
+}
+
 export interface PromptDisplay {
+  watch?: SessionWatch
   text: string
   parts?: MessagePart[]
   files?: string[]
@@ -290,6 +298,7 @@ export interface SendResult {
 }
 
 export interface QueueEntry {
+  has_images?: boolean
   turn_id: string
   text: string
   steerable: boolean
@@ -550,6 +559,11 @@ export const api = {
 
   get(gateway: string, token: string, ref: Ref, signal?: AbortSignal): Promise<Session> {
     return request<Session>(gateway, token, sessionPath(ref), { signal })
+  },
+
+  resolveSession(gateway: string, token: string, ref: Ref, target: string, watch: boolean, signal: AbortSignal) {
+    const params = watch ? { watch: target } : { link: target }
+    return request<Session>(gateway, token, sessionPath(ref) + '/resolve' + query(params), { signal })
   },
 
   agents(gateway: string, token: string, ref: Ref): Promise<Session[]> {

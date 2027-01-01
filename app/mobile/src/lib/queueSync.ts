@@ -1,6 +1,7 @@
 import { useEffect, useState, type Dispatch, type RefObject, type SetStateAction } from 'react'
 
 import { api, ApiError, refOf, type Ref, type Transcript } from './api'
+import { queuedDrafts, queuedKey } from './composerDrafts'
 import { reconcileQueue, type Queued } from './echoes'
 
 type Queue = { session: string; items: Queued[] }
@@ -11,7 +12,7 @@ export function useQueueSync(
   gateway: string, token: string, ref: Ref, managedID: string | undefined,
   active: boolean, connected: boolean, running: boolean, busy: boolean,
   transcript: RefObject<Transcript | null>, setQueue: Dispatch<SetStateAction<Queue>>,
-  signOut: () => Promise<void>,
+  signOut: () => Promise<void>, connection: () => boolean,
 ) {
   const [snapshot, setSnapshot] = useState<{ ref: Ref; managedID?: string; approval?: string; activeTurn?: string }>()
   const [error, setError] = useState('')
@@ -27,7 +28,8 @@ export function useQueueSync(
         setSnapshot({ ref, managedID, approval, activeTurn })
         repeat ||= result.length > 0
         const events = transcript.current?.events ?? []
-        setQueue(previous => reconcileQueue(previous, refOf(ref), result, events))
+        setQueue(previous => reconcileQueue(previous, refOf(ref), result, events,
+          turn => queuedDrafts.read(connection, queuedKey(refOf(ref), turn))))
         setError('')
       } catch (caught) {
         if (controller.signal.aborted) return
@@ -51,7 +53,7 @@ export function useQueueSync(
       controller.abort()
       clearTimeout(timer)
     }
-  }, [active, busy, connected, gateway, managedID, ref, running, setQueue, signOut, token, transcript])
+  }, [active, busy, connected, connection, gateway, managedID, ref, running, setQueue, signOut, token, transcript])
   const current = managedID && snapshot?.ref === ref && snapshot.managedID === managedID ? snapshot : undefined
   return { error: managedID ? error : '', approval: current?.approval, activeTurn: current?.activeTurn }
 }

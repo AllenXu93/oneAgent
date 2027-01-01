@@ -81,12 +81,16 @@ func DecodePrompt(id, text string, original []MessagePart, attached []string) (b
 // PromptDisplay is an optional companion to the original user event for
 // clients without a native driver. It never supplies an image download path.
 type PromptDisplay struct {
+	Watch *Watch        `json:"watch,omitempty"`
 	Text  string        `json:"text"`
 	Parts []MessagePart `json:"parts,omitempty"`
 	Files []string      `json:"files,omitempty"`
 }
 
 func DisplayPrompt(id, text string, parts []MessagePart) *PromptDisplay {
+	if w, ok := WatchNotice(StripTaskContext(text)); ok {
+		return &PromptDisplay{Text: text, Watch: w}
+	}
 	body, images, files, decoded := DecodePrompt(id, text, parts, nil)
 	if len(images) > 0 && !slices.ContainsFunc(parts, func(p MessagePart) bool { return p.Type == "image" }) {
 		return nil // legacy image references have no authorized slot

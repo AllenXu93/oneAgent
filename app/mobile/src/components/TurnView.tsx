@@ -21,7 +21,7 @@ import { inputKey } from '@/lib/conversationPaging'
 import type { TranscriptEvent } from '@/lib/api'
 import { useSingleFlight } from '@/lib/polling'
 import { detailBlocks, type StoredTurn, type SummaryRow } from '@/lib/summary'
-import { clock } from '@/lib/format'
+import { clock, statusLabel } from '@/lib/format'
 import type { DraftImage } from '@/lib/imageDrafts'
 import type { TurnResult } from '@/lib/results'
 import { mono, radius, useTheme, type Palette } from '@/lib/theme'
@@ -35,7 +35,7 @@ import {
   type TurnBlock,
   type TurnTool,
 } from '@/lib/turns'
-import { useFileLinks } from '@/lib/fileLinkContext'
+import { SessionLinkContext, useFileLinks, WatchTargets } from '@/lib/fileLinkContext'
 import { fileTargetAtLine } from '@/lib/fileLinks'
 import { legacyReply, messageText } from '@/lib/promptDisplay'
 import { MessageActions } from './CopyText'
@@ -462,6 +462,48 @@ function ErrorBlock({ block }: { block: TurnBlock }) {
 
 // TurnRow draws one turn: the messages that are the conversation, and the
 // single fold that holds the work between them.
+function WatchCard({ block }: { block: TurnBlock }) {
+  const { c } = useTheme()
+  const openSession = useContext(SessionLinkContext)
+  const targets = useContext(WatchTargets)
+  const watch = block.watch
+  if (!watch) return <Text selectable style={{ color: c.muted }}>{block.text}</Text>
+  const target = targets.get(watch.session)
+  const label = statusLabel(watch)
+  return (
+    <View style={[styles.watch, { borderColor: c.border }]}>
+      <Pressable accessibilityRole="button" accessibilityHint="打开被监听的会话"
+        disabled={!openSession} onPress={() => openSession?.(watch.session, true)}
+        style={({ pressed }) => [styles.watchRow, { opacity: pressed ? 0.6 : 1 }]}>
+        <MessageSquare size={17} color={c.accent} />
+        <View style={{ flex: 1, gap: 4 }}>
+          <Text style={{ color: watch.error ? c.danger : c.text, fontWeight: '600' }}>会话监听 · {label}</Text>
+          <Text numberOfLines={1} ellipsizeMode="middle" style={{ color: c.muted, fontSize: 13 }}>{target?.custom_title || target?.title || watch.session}</Text>
+        </View>
+        <Text style={{ color: c.muted, fontSize: 12 }}>{clock(block.time)}</Text>
+        {openSession && <ChevronRight size={16} color={c.muted} />}
+      </Pressable>
+      {!!watch.error && <Text selectable style={{ color: c.danger, paddingBottom: 12 }}>{watch.error}</Text>}
+    </View>
+  )
+}
+
+function ScheduledTask({ task }: { task: NonNullable<Turn['scheduled']> }) {
+  const { c } = useTheme()
+  const [expanded, setExpanded] = useState(false)
+  return (
+    <View>
+      <Pressable accessibilityRole="button" disabled={!task.prompt} accessibilityState={{ expanded }}
+        style={styles.watchRow} onPress={() => setExpanded(!expanded)}>
+        <Clock size={16} color={c.muted} />
+        <Text style={{ color: c.muted, flexShrink: 1 }}>{['已安排的任务', task.name, task.quiet && '无更新'].filter(Boolean).join(' · ')}</Text>
+        {!!task.prompt && (expanded ? <ChevronUp size={15} color={c.muted} /> : <ChevronRight size={15} color={c.muted} />)}
+      </Pressable>
+      {expanded && !!task.prompt && <MarkdownView value={task.prompt} />}
+    </View>
+  )
+}
+
 function TurnRowBase({ turn: source, result, loadDetail, loadReply, promptRefs }: {
   promptRefs?: PromptRefs
   turn: Turn
@@ -506,12 +548,16 @@ function TurnRowBase({ turn: source, result, loadDetail, loadReply, promptRefs }
       if (part.type === 'image' && part.attachment_id) shownImages.add(part.attachment_id)
     }
   }
+  if (turn.scheduled) rows.push(<ScheduledTask key="scheduled" task={turn.scheduled} />)
   let userIndex = 0
   let assistantIndex = 0
   turn.blocks.forEach((block, index) => {
     if (index === at) rows.push(trace)
     if (!parts.visible.has(block)) return
     switch (block.kind) {
+      case 'watch':
+        rows.push(<WatchCard key={'watch-' + index} block={block} />)
+        break
       case 'user': {
         const anchor = inputKey(turn.key, userIndex++)
         rows.push(<UserBlock key={anchor} anchor={anchor} promptRefs={promptRefs} block={block} turnID={turn.id} />)
@@ -595,6 +641,8 @@ export function UsageFooter({ events }: { events: TranscriptEvent[] }) {
 }
 
 const styles = StyleSheet.create({
+  watch: { borderWidth: StyleSheet.hairlineWidth, borderRadius: 14, paddingHorizontal: 12, marginVertical: 6 },
+  watchRow: { flexDirection: 'row', gap: 9, alignItems: 'center', minHeight: 44, paddingVertical: 10 },
   turn: {
     marginBottom: 20,
   },

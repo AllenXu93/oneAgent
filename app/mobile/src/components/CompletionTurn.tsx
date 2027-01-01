@@ -13,6 +13,7 @@ import { createSingleFlight } from '@/lib/singleFlight'
 import { useTheme } from '@/lib/theme'
 import { buildTurns, type Turn } from '@/lib/turns'
 import { markRead } from '@/lib/unread'
+import { SessionLinks } from './SessionLinks'
 import { TurnRow } from './TurnView'
 import { ResultMediaContext, type PictureTarget } from './ResultMedia'
 import { OriginalImageModal, TurnResultsEntry } from './TurnResults'
@@ -165,7 +166,7 @@ export function CompletionTurn({ target, gateway, token, scope }: {
       </View>
       <ResultMediaContext.Provider value={media}>
       <ScrollView contentContainerStyle={{ padding: 14, gap: 12 }}>
-        {turn ? <TurnRow turn={turn} result={result} /> : !denied && <TurnResultsEntry turnID={turn_id} result={result} />}
+        {turn ? <SessionLinks origin={ref}><TurnRow turn={turn} result={result} /></SessionLinks> : !denied && <TurnResultsEntry turnID={turn_id} result={result} />}
         {!!error && <Text style={{ color: c.danger }}>{error}</Text>}
         {!denied && canLookBack ? (
           <Pressable accessibilityRole="button" disabled={searching} style={{ minHeight: 44, justifyContent: 'center' }} onPress={() => lookBack.current()}>

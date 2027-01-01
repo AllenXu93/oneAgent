@@ -418,7 +418,7 @@ function SessionList() {
             listRef.current?.scrollToOffset({ offset: 0, animated: next === mode })
           }} />
   )
-  if (assistant) return <AssistantPanel gateway={gateway} token={token} dock={dock} />
+  if (assistant) return <AssistantPanel gateway={gateway} token={token} dock={dock} onExit={() => setAssistant(false)} />
   const quickFilter = menu === 'boardFilter'
   const workspaceLabel = workspaceChoices.length > 1 ? workspaceChoices.length + ' 个工作空间'
     : workspaceChoices.length ? workspaceOptions.find(item => item.key === workspaceChoices[0])?.name || '已选工作空间' : undefined

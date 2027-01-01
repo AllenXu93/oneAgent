@@ -1,16 +1,17 @@
-import type { PromptDisplay } from './api'
+import type { PromptDisplay, SessionWatch } from './api'
 import type { MessagePart, TurnResultUpdate } from './results'
 import { turnError, type Turn, type TurnBlock, type TurnTool } from './turns.ts'
 import { waitingMessage } from './sendFailure.ts'
 
 export interface SummaryRow {
+  scheduled?: Turn['scheduled']
   key: string
   id?: string
   order: number
   user?: string
   user_parts?: MessagePart[]
   user_display?: PromptDisplay
-  steers?: { ts: string; text?: string; parts?: MessagePart[]; after_reply?: boolean; user_display?: PromptDisplay }[]
+  steers?: { watch?: SessionWatch; ts: string; text?: string; parts?: MessagePart[]; after_reply?: boolean; user_display?: PromptDisplay }[]
   images?: MessagePart[]
   reply?: string
   reply_parts?: MessagePart[]
@@ -40,7 +41,8 @@ export interface SummaryHistory {
 export interface StoredTurn {
   key: string
   blocks: {
-    kind: TurnBlock['kind'] | 'compact' | 'watch' | 'writer_wait'
+    kind: TurnBlock['kind'] | 'compact' | 'writer_wait'
+    watch?: SessionWatch
     ts: string
     message_id?: string
     user_display?: PromptDisplay
@@ -104,7 +106,9 @@ function folded(row: SummaryRow): Turn {
   function steers(after: boolean) {
     for (const steer of row.steers ?? []) {
       if (!!steer.after_reply !== after) continue
-      blocks.push({ kind: 'user', time: steer.ts, text: steer.text, parts: steer.parts, display: steer.user_display })
+      const watch = steer.watch ?? steer.user_display?.watch
+      if (watch) blocks.push({ kind: 'watch', time: steer.ts, watch })
+      else blocks.push({ kind: 'user', time: steer.ts, text: steer.text, parts: steer.parts, display: steer.user_display })
     }
   }
   steers(false)
@@ -120,7 +124,7 @@ function folded(row: SummaryRow): Turn {
     blocks.push({ kind: 'assistant', text: row.reply, parts, time: finished })
   }
   steers(true)
-  return { key: row.key, id: row.id, events: [], summary: row, blocks, started, finished, running: false }
+  return { key: row.key, id: row.id, events: [], summary: row, ...(row.scheduled && { scheduled: row.scheduled }), blocks, started, finished, running: false }
 }
 
 // Only the live end can extend the summary page. A 200-event watch can also
@@ -133,10 +137,16 @@ export function summaryTurns(history: SummaryHistory, live: Turn[], cursor: numb
     if (!turn || cursor < history.next || (!turn.running && (row !== last || cursor === history.next))) {
       return folded(row)
     }
-    if (turn.blocks.some(block => block.kind === 'user')) return turn
     const summary = folded(row)
-    const prompt = summary.blocks.filter(block => block.kind === 'user')
-    return { ...turn, started: summary.started, blocks: [...prompt, ...turn.blocks] }
+    const hasInput = turn.blocks.some(block => block.kind === 'user')
+    const prompt = summary.blocks.filter(block => {
+      if (block.kind === 'user') return !hasInput
+      return block.kind === 'watch' && !turn.blocks.some(liveBlock => liveBlock.watch &&
+        liveBlock.watch.session === block.watch?.session && liveBlock.watch.turn === block.watch?.turn)
+    })
+    if (!prompt.length && (!row.scheduled || turn.scheduled) && hasInput) return turn
+    return { ...turn, ...(row.scheduled && !turn.scheduled && { scheduled: row.scheduled }),
+      started: summary.started, blocks: [...prompt, ...turn.blocks] }
   })
   if (cursor < history.next) return result
   const known = new Set(history.rows.map(row => row.key))
@@ -148,11 +158,12 @@ export function summaryTurns(history: SummaryHistory, live: Turn[], cursor: numb
 }
 
 export function detailBlocks(detail: StoredTurn): TurnBlock[] {
-  return (detail.blocks ?? []).map(({ kind, text, ts, tool, parts, error, error_kind, user_display }): TurnBlock => {
+  return (detail.blocks ?? []).map(({ kind, text, ts, tool, parts, error, error_kind, user_display, watch }): TurnBlock => {
     if (kind === 'error') return turnError(ts, error || text || '', error_kind)
     if (kind === 'writer_wait') return { kind: 'notice', time: ts, text: waitingMessage, waitingForWriter: true }
     return {
-      kind: kind === 'compact' || kind === 'watch' ? 'notice' : kind,
+      kind: kind === 'compact' ? 'notice' : kind,
+      ...(watch && { watch }),
       ...(user_display && { display: user_display }),
       time: ts, text: error || text, parts: parts ?? tool?.output_parts,
       tool: tool && { ...tool, callId: tool.call_id, oldText: tool.old_text, newText: tool.new_text, outputBytes: tool.output_bytes },

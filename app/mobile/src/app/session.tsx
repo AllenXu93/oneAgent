@@ -50,11 +50,12 @@ import {
   type TranscriptView,
 } from '@/lib/api'
 import { clearOpening, hasOpeningPrompt, openingMessage } from '@/lib/startingSession'
-import { composerDraft, saveComposerDraft } from '@/lib/composerDrafts'
+import { alternateDrafts, composerDraft, queuedDrafts, queuedKey, restoreComposer } from '@/lib/composerDrafts'
 import { cancelTarget, incompatibleSetting } from '@/lib/sessionControls'
 import { useAuth } from '@/lib/auth'
 import { deleteCache, historyKey, readCache, saveConversation, writeCache, type CachedConversation } from '@/lib/cache'
 import { notificationScope } from '@/lib/completionDevice'
+import { SessionLinks } from '@/components/SessionLinks'
 import { FileLinkContext } from '@/lib/fileLinkContext'
 import type { FileTarget } from '@/lib/fileLinks'
 import { UsageReport } from '@/components/UsagePanel'
@@ -234,7 +235,9 @@ function ConversationScreen({ scope }: { scope: string }) {
   const transcriptRevision = useRef(0)
   const accessEpoch = useRef(0)
   const [composerVersion, setComposerVersion] = useState(0)
-  const [unsent, setUnsent] = useState<ReturnType<typeof composerDraft>>()
+  const sessionKey = refOf(ref)
+  const [alternates, setAlternates] = useState(() => alternateDrafts.read(isCurrentConnection, sessionKey) ?? [])
+  const unsent = alternates[0]
   const sendingNow = useRef(false)
   const listRef = useRef<FlatList<ConversationItem>>(null)
   const [olderHistory, setOlderHistory] = useState<OlderHistory>({ events: [], before: 0 })
@@ -281,7 +284,6 @@ function ConversationScreen({ scope }: { scope: string }) {
   // row the gateway answers with may not have it yet.
   const switched = useRef(false)
 
-  const sessionKey = refOf(ref)
   const newBelow = newAt === sessionKey
   const modelChoice = modelPick.session === sessionKey ? modelPick.value : ''
   const effortChoice = effortPick.session === sessionKey ? effortPick.value : ''
@@ -328,7 +330,8 @@ function ConversationScreen({ scope }: { scope: string }) {
     setWatchReady(false)
     purgeResults(scope, sessionKey)
     setOpening(undefined)
-    setUnsent(undefined)
+    alternateDrafts.write(isCurrentConnection, sessionKey)
+    setAlternates([])
     setAuthorizedResults(false)
     sessionRef.current = null
     setSession(null)
@@ -344,7 +347,7 @@ function ConversationScreen({ scope }: { scope: string }) {
     setTurnResults(new Map())
     setTranscript(null)
     setLoading(false)
-  }, [scope, sessionKey, resetOlder])
+  }, [scope, sessionKey, resetOlder, isCurrentConnection])
 
   // Only the session in front holds a socket. Leaving it closes the watch, so
   // a stack of visited sessions does not keep waking up.
@@ -806,6 +809,7 @@ function ConversationScreen({ scope }: { scope: string }) {
   }
 
   function dropQueued(turnID: string) {
+    queuedDrafts.write(isCurrentConnection, queuedKey(sessionKey, turnID))
     setQueued((current) =>
       current.session === sessionKey
         ? { session: sessionKey, items: current.items.filter((item) => item.turnID !== turnID) }
@@ -813,10 +817,8 @@ function ConversationScreen({ scope }: { scope: string }) {
     )
   }
 
-  function restoreDraft(draft: ReturnType<typeof composerDraft>) {
-    const current = composerDraft(isCurrentConnection, sessionKey)
-    setUnsent(current.text || current.images.length ? current : undefined)
-    saveComposerDraft(isCurrentConnection, sessionKey, draft)
+  function restoreDraft(draft: ReturnType<typeof composerDraft>, rotate = false) {
+    setAlternates(restoreComposer(isCurrentConnection, sessionKey, draft, alternates, rotate))
     setComposerVersion(value => value + 1)
   }
 
@@ -827,7 +829,9 @@ function ConversationScreen({ scope }: { scope: string }) {
     const current = composerDraft(isCurrentConnection, sessionKey)
     // A late rejection must not overwrite the next message being composed.
     if (current.text || current.images.length) {
-      setUnsent(draft)
+      const next = [...alternates, draft]
+      alternateDrafts.write(isCurrentConnection, sessionKey, next)
+      setAlternates(next)
       setSendError(message + ' 可切换草稿查看原消息。')
     } else {
       restoreDraft(draft)
@@ -843,6 +847,7 @@ function ConversationScreen({ scope }: { scope: string }) {
     setModelPick({ session: sessionKey, value: '' })
     setEffortPick({ session: sessionKey, value: '' })
     if (result.mode === 'queued' && turnID) {
+      queuedDrafts.write(isCurrentConnection, queuedKey(sessionKey, turnID), { text, images })
       setEchoes(current => ({ ...current, items: current.items.filter(item => item.id !== id) }))
       const changed = !!options.model || !!options.effort || (images.length > 0 && !canSteerImages)
       setQueued(current => dropStarted({
@@ -972,17 +977,30 @@ function ConversationScreen({ scope }: { scope: string }) {
     }
   }
 
-  async function takeBackQueued(item: Queued) {
+  function takeBackQueued(item: Queued) {
+    if (!item.missingImages) return void withdraw(item)
+    Alert.alert('本机没有原图', '撤回后只能恢复文字，图片需要重新添加。', [
+      { text: '保留排队', style: 'cancel' },
+      { text: '仍然撤回', onPress: () => void withdraw(item) },
+    ])
+  }
+
+  async function withdraw(item: Queued) {
+    if (sendingNow.current || !isCurrentConnection()) return
+    sendingNow.current = true
     setSending(true)
     setSendError('')
     try {
       await api.removeQueued(gateway, token, ref, item.turnID)
+      if (!isCurrentConnection()) return
+      if (item.text || item.images.length) restoreDraft({ text: item.text, images: item.images })
       dropQueued(item.turnID)
-      await load('action')
+      void load('action')
     } catch (caught) {
       if (caught instanceof ApiError && caught.status === 401) void signOut()
       setSendError(errorMessage(caught))
     } finally {
+      sendingNow.current = false
       setSending(false)
     }
   }
@@ -990,7 +1008,7 @@ function ConversationScreen({ scope }: { scope: string }) {
   const running = isLive(live)
   const { error: queueError, approval, activeTurn } = useQueueSync(gateway, token, ref, session?.managed_id,
     valid && authorizedResults && focused && foreground && !completionOnly(ref), connected, running,
-    sending || stopping || delivery.checking, transcriptRef, setQueued, signOut)
+    sending || stopping || delivery.checking, transcriptRef, setQueued, signOut, isCurrentConnection)
   const latestID = liveTurns.at(-1)?.id
   // A new receipt can precede the transcript. Never cancel the previous
   // turn, an unrelated live writer or a queued follow-up.
@@ -1232,6 +1250,7 @@ function ConversationScreen({ scope }: { scope: string }) {
               </Pressable>
             </View>
           ) : (
+            <SessionLinks origin={ref}>
             <FileLinkContext.Provider value={fileLinks}>
             <ResultMediaContext.Provider value={authorizedResults ? resultMedia : null}>
             <FlatList
@@ -1243,7 +1262,8 @@ function ConversationScreen({ scope }: { scope: string }) {
               renderItem={({ item }) => 'readThrough' in item
                 ? <View style={styles.readMarker} />
                 : <TurnRow turn={item} promptRefs={pager.promptRefs} loadDetail={summary.detail}
-                    loadReply={canLoad && !!item.summary?.reply_truncated && visibleKeys.has(item.key)}
+                    loadReply={canLoad && visibleKeys.has(item.key) && !!(item.summary?.reply_truncated ||
+                      item.summary?.notices?.some(text => text.startsWith('watch: ')))}
                     result={item.id ? turnResults.get(item.id) : undefined} />}
               ListHeaderComponent={
                 <View>
@@ -1306,6 +1326,7 @@ function ConversationScreen({ scope }: { scope: string }) {
             {pager.visible ? <ConversationPager {...pager.controls} first={firstTurn} /> : null}
             </ResultMediaContext.Provider>
             </FileLinkContext.Provider>
+            </SessionLinks>
           )}
 
           {showJump && hydratedView === view && transcript ? (
@@ -1328,7 +1349,7 @@ function ConversationScreen({ scope }: { scope: string }) {
         </View>
 
         {queuedItems.length ? (
-          <MessageQueue items={queuedItems} sending={sending} onSteer={steerQueued} onRemove={takeBackQueued} />
+          <MessageQueue items={queuedItems} sending={sending || recovering || delivery.checking} onSteer={steerQueued} onRemove={takeBackQueued} />
         ) : null}
 
         {managed && running && transcript && <AgentActions events={transcript.events}
@@ -1337,7 +1358,7 @@ function ConversationScreen({ scope }: { scope: string }) {
         {!readOnly && (
           <>
           {unsent && (
-            <Pressable onPress={() => restoreDraft(unsent)} disabled={sending || recovering} accessibilityRole="button">
+            <Pressable onPress={() => restoreDraft(unsent, true)} disabled={sending || recovering} accessibilityRole="button">
               <Text numberOfLines={1} style={{ color: c.accent, padding: 12 }}>
                 切换草稿 · {unsent.text || '图片'}
               </Text>

@@ -1,8 +1,8 @@
-import { isValidElement, memo, useMemo, type ReactNode } from 'react'
+import { isValidElement, memo, useContext, useMemo, type ReactNode } from 'react'
 import { Alert, Linking, ScrollView, StyleSheet, Text, View, type TextStyle, type ViewStyle } from 'react-native'
 import { Renderer, useMarkdown, type MarkedStyles } from 'react-native-marked'
 
-import { useFileLinks } from '@/lib/fileLinkContext'
+import { SessionLinkContext, useFileLinks } from '@/lib/fileLinkContext'
 import { externalWebLink, fileTargetAtLine } from '@/lib/fileLinks'
 import { mono, useTheme } from '@/lib/theme'
 import { CopyText } from './CopyText'
@@ -22,6 +22,16 @@ function shortLabel(cell: ReactNode[]) {
 class MessageRenderer extends Renderer {
   constructor(private readonly codeBackground: string, private readonly onPress: LinkHandler) {
     super()
+  }
+
+  // Marked calls text() for plain runs only, keeping literal code untouched.
+  override text(text: string | ReactNode[], styles?: TextStyle): ReactNode {
+    if (typeof text !== 'string' || !text.includes('://')) return super.text(text, styles)
+    const parts = text.split(/(\b(?!https?:)[a-z][a-z0-9+.-]*:\/\/(?:threads?|sessions?|conversations?)[/?][a-z0-9_.~:/%?&=+#-]*[a-z0-9_~%=-])/gi)
+    if (parts.length === 1) return super.text(text, styles)
+    return super.text(parts.map((part, i) => i % 2
+      ? this.link(part, part, { ...styles, textDecorationLine: 'underline' })
+      : part), styles)
   }
 
   override image(_uri: string, alt?: string) {
@@ -111,6 +121,7 @@ class MessageRenderer extends Renderer {
 function MarkdownViewBase({ value }: { value: string }) {
   const { c, scheme, display: { size } } = useTheme()
   const fileLinks = useFileLinks()
+  const openSession = useContext(SessionLinkContext)
 
   const styles = useMemo<MarkedStyles>(
     () => ({
@@ -159,13 +170,17 @@ function MarkdownViewBase({ value }: { value: string }) {
   // each parse so appending a token keeps preceding native views mounted.
   const parsed = useMemo(() => ({
     value, renderer: new MessageRenderer(c.bubble, href => {
-      if (!fileLinks) return false
+      if (openSession && /^(?!https?:)[a-z][a-z0-9+.-]*:\/\/(?:threads?|sessions?|conversations?)[/?]/i.test(href)) {
+        openSession(href)
+        return true
+      }
+      if (!fileLinks?.cwd) return false
       const target = fileTargetAtLine(href, fileLinks.cwd)
       if (!target) return false
       fileLinks.open(target)
       return true
     }),
-  }), [c.bubble, fileLinks, value])
+  }), [c.bubble, fileLinks, openSession, value])
 
   const elements = useMarkdown(parsed.value, { colorScheme: scheme, theme, styles, renderer: parsed.renderer })
 

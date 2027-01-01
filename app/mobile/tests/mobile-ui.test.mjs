@@ -118,7 +118,7 @@ test('Markdown wraps two columns in the bubble and limits scrolling to wide tabl
     ScrollView: props => { scrolls.push(props); return props.children },
   }
   const { MarkdownView } = component('components/MarkdownView.tsx', {
-    ...surfaces, 'react-native': native, '@/lib/fileLinkContext': { useFileLinks: () => null },
+    ...surfaces, 'react-native': native, '@/lib/fileLinkContext': { useFileLinks: () => null, SessionLinkContext: require('react').createContext(null) },
     '@/lib/fileLinks': {}, './CopyText': { CopyText: () => null },
     'react-native-marked': {
       Renderer: class { getKey() { return 'block' } },
@@ -1214,6 +1214,7 @@ test('assistant templates keep drafts local, then submit only the chosen role', 
     '@/lib/completionDevice': {notificationScope: () => 'alice'}, '@/lib/assistantAlerts': {},
     '@/lib/storage': { readSecret: async () => 'host-mini', writeSecret: async () => {} },
     './Sheet': {Sheet: () => null, SheetSection: () => null, MenuRow: () => null},
+    './AssistantBack': { AssistantBack: web.View },
     './AssistantAvatar': { AvatarPicker: () => null, randomAvatar: () => 17 },
     '../../../../shared/assistantprompts/templates.json': catalog,
     '@/lib/api': { api: { async assistant(_gateway, _token, req) {
@@ -1329,4 +1330,42 @@ test('selecting text freezes a single selectable message across streaming update
   assert.equal(selected, value)
   buttons.get('完成')()
   assert.equal(frozen, '')
+})
+
+test('tapping a watch card opens the same-machine managed session, including from a notification', async () => {
+  const { createContext } = require('react')
+  const contexts = { SessionLinkContext: createContext(null), WatchTargets: createContext(new Map()) }
+  const turns = await import('../src/lib/turns.ts')
+  const origin = { machine: 'mac', engine: 'codex', native_id: 'listener' }
+  const destination = { machine: 'mac', engine: 'claude', native_id: 'worker', managed_id: 'target', title: '整理日志' }
+  let press, navigation
+  const { SessionLinks } = component('components/SessionLinks.tsx', {
+    ...surfaces,
+    'expo-router': { router: { push(value) { navigation = value } }, useFocusEffect() {} },
+    '@/lib/api': { refOf: s => [s.machine, s.engine, s.native_id].join(':') },
+    '@/lib/auth': { useAuth: () => ({ isCurrentConnection: () => true }) },
+    '@/lib/gatewayStream': { useGatewayFeed: () => ({ list: { sessions: [
+      { ...destination, machine: 'remote', title: 'wrong' }, destination,
+    ] } }) },
+    '@/lib/fileLinkContext': contexts,
+  })
+  const { TurnRow } = component('components/TurnView.tsx', {
+    ...surfaces, 'react-native': { ...web, Pressable: props => {
+      if (props.accessibilityHint === '打开被监听的会话') press = props.onPress
+      return props.children
+    } },
+    '@/lib/conversationPaging': {}, '@/lib/polling': { useSingleFlight() {} },
+    '@/lib/summary': {}, '@/lib/format': component('lib/format.ts', {}), '@/lib/turns': turns,
+    '@/lib/fileLinkContext': contexts, '@/lib/fileLinks': {}, '@/lib/promptDisplay': {},
+    './CopyText': {}, './ResultMedia': {}, './TurnResults': {}, './DraftImages': {}, './MarkdownView': {},
+  })
+  const turn = { key: 'id:watch', events: [], blocks: [{ kind: 'watch', time: '', watch: {
+    session: 'target', turn: 'abc', status: 'failed', error: 'fixture failure',
+  } }] }
+  const html = renderToStaticMarkup(createElement(SessionLinks, { origin }, createElement(TurnRow, { turn })))
+  assert.match(html, /整理日志/)
+  assert.match(html, /失败/)
+  assert.match(html, /fixture failure/)
+  await press()
+  assert.deepEqual(navigation, { pathname: '/session', params: { machine: 'mac', engine: 'claude', native_id: 'worker', title: '整理日志' } })
 })

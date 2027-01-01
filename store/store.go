@@ -262,6 +262,8 @@ func (s Session) IsActive() bool {
 // runs, Engine those of one engine, and CWD that directory and everything below it.
 // Archived keeps only archived sessions; without it they are left out.
 type SessionQuery struct {
+	// LinkID restricts candidates to exact native, managed or qualified IDs.
+	LinkID      string
 	Machine     string
 	Machines    []string
 	Limit       int
@@ -285,6 +287,9 @@ type SessionPosition struct {
 }
 
 func (q SessionQuery) MatchesMetadata(row Session) bool {
+	if id := q.LinkID; id != "" && id != row.ManagedID && id != row.NativeID && id != row.Engine+":"+row.NativeID && id != row.Ref.String() {
+		return false
+	}
 	if q.Query == "" {
 		return true
 	}

@@ -69,3 +69,11 @@ export function assistantItemStatus(item: AssistantOverviewItem) {
   const prefix = item.failed ? '待重试' : item.state === 'recurring' && item.detail ? '下次' : state
   return prefix + '  ' + localStamp(item.due)
 }
+
+export function startsBackSwipe(x: number, dx: number, dy: number, touches: number) {
+  return touches === 1 && x <= 36 && dx > 9 && dx > Math.abs(dy) * 1.6
+}
+
+export function finishesBackSwipe(dx: number, dy: number, vx: number, width: number) {
+  return dx > Math.abs(dy) && (dx >= Math.min(width * 0.28, 132) || (dx > 36 && vx > 0.55))
+}

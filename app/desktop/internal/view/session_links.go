@@ -11,31 +11,13 @@ import (
 // An unqualified native ID belongs to its source machine when possible.
 // Never let session list order decide between copies on different hosts.
 func (a *App) sessionLinkTarget(origin model.Session, d engine.SessionLink) (string, bool) {
-	var key string
-	best := 0
-	for _, s := range a.sessions {
-		if d.Engine != "" && d.Engine != s.Engine || d.Machine != "" && d.Machine != s.Machine {
-			continue
-		}
-		score := 0
-		switch {
-		case d.ID == s.Key || s.NativeID != "" && d.ID == s.Machine+":"+s.Engine+":"+s.NativeID:
-			score = 3
-		case d.ID == s.NativeID || d.ID == s.ManagedID || s.NativeID != "" && d.ID == s.Engine+":"+s.NativeID:
-			score = 1
-			if origin.Machine != "" && s.Machine == origin.Machine || origin.Machine == "" && !origin.Remote && !s.Remote {
-				score = 2
-			}
-		default:
-			continue
-		}
-		if score > best {
-			key, best = s.Key, score
-		} else if score == best && key != s.Key {
-			key = ""
-		}
+	i, ok := engine.ResolveSessionLink(engine.SessionTarget{Machine: origin.Machine, Remote: origin.Remote}, d, a.sessions, func(s model.Session) engine.SessionTarget {
+		return engine.SessionTarget{Key: s.Key, Machine: s.Machine, Engine: s.Engine, NativeID: s.NativeID, ManagedID: s.ManagedID, Remote: s.Remote}
+	})
+	if !ok {
+		return "", false
 	}
-	return key, key != ""
+	return a.sessions[i].Key, true
 }
 
 func (a *App) openSessionLink(origin model.Session, raw string) bool {

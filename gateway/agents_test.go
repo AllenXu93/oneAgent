@@ -62,3 +62,38 @@ func TestChildAgentsAndOlderMainSessionUseExactReferences(t *testing.T) {
 		t.Fatalf("ungranted machine = %d %s", response.Code, response.Body)
 	}
 }
+
+func TestResolveSessionLinkAndWatch(t *testing.T) {
+	db := memstore.New()
+	for _, s := range []store.Session{
+		{Ref: store.Ref{Machine: "mac", Engine: "codex", NativeID: "origin"}},
+		{Ref: store.Ref{Machine: "mac", Engine: "claude", NativeID: "child"}, ManagedID: "watched"},
+		{Ref: store.Ref{Machine: "mac", Engine: "codex", NativeID: "watched"}},
+		{Ref: store.Ref{Machine: "other", Engine: "claude", NativeID: "child"}, ManagedID: "watched"},
+		{Ref: store.Ref{Machine: "secret", Engine: "claude", NativeID: "private"}, ManagedID: "private"},
+	} {
+		if err := db.WriteBatch(t.Context(), s, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f := newFixtureWithStore(t, db, "mac", "other")
+	for _, tt := range []struct {
+		query string
+		code  int
+		want  string
+	}{
+		{"watch=watched", 200, "mac:claude:child"},
+		{"link=oneagent://session/child", 200, "mac:claude:child"},
+		{"link=oneagent://session/other:claude:child", 200, "other:claude:child"},
+		{"link=oneagent://session/private", 404, ""},
+		{"watch=child", 404, ""},
+		{"link=https://session/child", 400, ""},
+		{"watch=watched&link=oneagent://session/child", 400, ""},
+	} {
+		res := f.request(t, http.MethodGet, "/v1/sessions/mac:codex:origin/resolve?"+tt.query, readToken, "")
+		var s store.Session
+		if res.Code != tt.code || tt.want != "" && (json.Unmarshal(res.Body.Bytes(), &s) != nil || s.Ref.String() != tt.want) {
+			t.Errorf("%s: %d %s", tt.query, res.Code, res.Body)
+		}
+	}
+}
