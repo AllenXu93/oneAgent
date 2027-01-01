@@ -1,5 +1,5 @@
-import { memo, useMemo, type ReactNode } from 'react'
-import { Alert, Linking, StyleSheet, Text, View, type TextStyle, type ViewStyle } from 'react-native'
+import { isValidElement, memo, useMemo, type ReactNode } from 'react'
+import { Alert, Linking, ScrollView, StyleSheet, Text, View, type TextStyle, type ViewStyle } from 'react-native'
 import { Renderer, useMarkdown, type MarkedStyles } from 'react-native-marked'
 
 import { useFileLinks } from '@/lib/fileLinkContext'
@@ -10,6 +10,14 @@ import { CopyText } from './CopyText'
 // onPress returns true when the app handled the link itself, such as opening a
 // file preview; otherwise the renderer opens it the way every other link is.
 type LinkHandler = (href: string) => boolean
+
+// Only compact plain labels. Keep mixed inline content at the normal width.
+function shortLabel(cell: ReactNode[]) {
+  if (cell.length !== 1) return false
+  const node = cell[0]
+  const text = isValidElement<{ children?: ReactNode }>(node) ? node.props.children : node
+  return typeof text === 'string' && text.length <= 4
+}
 
 class MessageRenderer extends Renderer {
   constructor(private readonly codeBackground: string, private readonly onPress: LinkHandler) {
@@ -22,14 +30,46 @@ class MessageRenderer extends Renderer {
     return <Text key={this.getKey()}>{alt ? `［图片：${alt}］` : '［图片不可用］'}</Text>
   }
 
-  override code(text: string, language?: string, containerStyle?: ViewStyle, textStyle?: TextStyle) {
+  override code(text: string, _language?: string, containerStyle?: ViewStyle, textStyle?: TextStyle) {
     return (
       <View key={this.getKey()} style={[layout.code, { backgroundColor: this.codeBackground }]}>
         <View style={layout.codeActions}>
           <CopyText text={text} label="复制代码" />
         </View>
-        {super.code(text, language, containerStyle, textStyle)}
+        <ScrollView horizontal style={layout.horizontal} contentContainerStyle={[containerStyle, layout.horizontalContent]}>
+          <View><Text selectable style={textStyle}>{text}</Text></View>
+        </ScrollView>
       </View>
+    )
+  }
+
+  override table(header: ReactNode[][], rows: ReactNode[][][], tableStyle?: ViewStyle, rowStyle?: ViewStyle, cellStyle?: ViewStyle) {
+    // The default renderer sizes cells against the screen, even in a narrow
+    // bubble. Share column sizes across rows and wrap within the bubble first.
+    const allRows = [header, ...rows]
+    const wide = header.length > 2
+    const columns = header.map((_, i) => {
+      const weight = allRows.every(row => shortLabel(row[i])) ? 1 : 2
+      return wide ? { width: 88 * weight } : { flexBasis: 88 * weight, flexGrow: weight, flexShrink: 1 }
+    })
+    const table = (
+      <View key={this.getKey()} style={tableStyle}>
+        {allRows.map((row, r) => (
+          <View key={r} style={[rowStyle, r > 0 && layout.rowDivider]}>
+            {row.map((cell, i) => (
+              <View key={i} style={[cellStyle, columns[i], i > 0 && layout.cellDivider]}>
+                <Text selectable style={r === 0 && layout.header}>{cell}</Text>
+              </View>
+            ))}
+          </View>
+        ))}
+      </View>
+    )
+    if (!wide) return table
+    return (
+      <ScrollView key={this.getKey()} horizontal style={layout.horizontal} contentContainerStyle={layout.horizontalContent}>
+        {table}
+      </ScrollView>
     )
   }
 
@@ -107,7 +147,7 @@ function MarkdownViewBase({ value }: { value: string }) {
       hr: { backgroundColor: c.border, height: 1, marginVertical: 10 },
       table: { borderColor: c.border, borderWidth: 1, borderRadius: 6, marginVertical: 6 },
       tableRow: { borderColor: c.border },
-      tableCell: { padding: 6 },
+      tableCell: { padding: 6, borderColor: c.border },
     }),
     [c, size],
   )
@@ -135,6 +175,11 @@ function MarkdownViewBase({ value }: { value: string }) {
 export const MarkdownView = memo(MarkdownViewBase)
 
 const layout = StyleSheet.create({
+  horizontal: { flexGrow: 0, flexShrink: 0, maxWidth: '100%' },
+  horizontalContent: { alignItems: 'flex-start' },
+  rowDivider: { borderTopWidth: StyleSheet.hairlineWidth },
+  cellDivider: { borderLeftWidth: StyleSheet.hairlineWidth },
+  header: { fontWeight: '600' },
   code: { borderRadius: 10, marginVertical: 8, overflow: 'hidden' },
   codeActions: { alignItems: 'flex-end', paddingHorizontal: 4 },
 })

@@ -73,7 +73,7 @@ import {
   title,
 } from '@/lib/format'
 import { useConversationStream } from '@/lib/gatewayStream'
-import { dropStarted, settleEchoes, settleSummaryEchoes, type Echo, type Queued } from '@/lib/echoes'
+import { awaitingNextTurn, dropStarted, settleEchoes, settleSummaryEchoes, type Echo, type Queued } from '@/lib/echoes'
 import type { DraftImage } from '@/lib/imageDrafts'
 import { prepareSend, type PendingSend } from '@/lib/pendingSend'
 import { PendingDelivery, usePendingDelivery } from '@/components/PendingDelivery'
@@ -693,7 +693,7 @@ function ConversationScreen({ scope }: { scope: string }) {
     if (fillingHistory) void loadOlder(true)
   }, [fillingHistory, olderHistory, loadOlder])
 
-  const liveTurns = useMemo(() => {
+  const observedTurns = useMemo(() => {
     if (!connected || !focused || !drafts.length) return formal.turns
     const activeDrafts: TranscriptEvent[] = []
     for (const draft of drafts) {
@@ -708,6 +708,13 @@ function ConversationScreen({ scope }: { scope: string }) {
     const pending = formal.pending.filter(call => !call.call_id || !calls.has(call.call_id))
     return buildTurns([...formal.events, ...activeDrafts, ...pending], liveStatus)
   }, [formal, drafts, connected, focused, liveStatus])
+
+  const awaitingTurn = awaitingNextTurn(echoes.items, observedTurns.at(-1))
+  const liveTurns = useMemo(() => {
+    const last = observedTurns.at(-1)
+    if (!awaitingTurn || !last?.running) return observedTurns
+    return [...observedTurns.slice(0, -1), { ...last, running: false }]
+  }, [observedTurns, awaitingTurn])
 
   const turns = useMemo(() => history ? summaryTurns(history, liveTurns, transcript?.next_cursor ?? 0) : liveTurns,
     [history, liveTurns, transcript?.next_cursor])
@@ -895,6 +902,7 @@ function ConversationScreen({ scope }: { scope: string }) {
       after: throughOf(transcriptRef.current?.events ?? []),
       afterPosition: transcriptRef.current?.events.at(-1)?.position,
       afterTurnID: turns.at(-1)?.id,
+      completedKey: running ? undefined : observedTurns.at(-1)?.key,
       images,
     }
     onDispatch()
@@ -979,7 +987,7 @@ function ConversationScreen({ scope }: { scope: string }) {
   }
 
   const running = isLive(live)
-  const runningTurnID = cancelTarget(running, liveTurns.at(-1)?.id)
+  const runningTurnID = cancelTarget(running && !awaitingTurn, liveTurns.at(-1)?.id)
 
   async function command(kind: 'cancel' | 'stop', turnID?: string) {
     if (stoppingNow.current) return

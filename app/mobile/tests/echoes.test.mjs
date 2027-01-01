@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 
-import { dropStarted, settleEchoes, settleSummaryEchoes } from '../src/lib/echoes.ts'
+import { awaitingNextTurn, dropStarted, settleEchoes, settleSummaryEchoes } from '../src/lib/echoes.ts'
 
 const turn = 'turn_66d091a90d5e43cb0dd20913'
 const text = '除了优先级和elastic，别的我认为都没用吧'
@@ -30,6 +30,19 @@ function event(over = {}) {
 }
 
 const state = (items) => ({ session: 'macbook:claude:5e383e31', items })
+
+test('a running status ahead of the new prompt must not reactivate the previous turn', () => {
+  const previous = { key: 'id:turn_old', id: 'turn_old' }
+  const sending = sent({ completedKey: previous.key, accepted: false, turnID: undefined })
+  const accepted = sent({ completedKey: previous.key })
+  assert.equal(awaitingNextTurn([sending], previous), true)
+  assert.equal(awaitingNextTurn([accepted], previous), true)
+  assert.equal(awaitingNextTurn([accepted], { key: 'id:' + turn, id: turn }), false)
+  assert.equal(awaitingNextTurn([accepted], { key: 'native:next' }), false)
+  assert.equal(awaitingNextTurn([sent({ afterTurnID: previous.id })], previous), false)
+  assert.equal(awaitingNextTurn([{ ...accepted, turnID: previous.id }], previous), false)
+  assert.equal(awaitingNextTurn([], previous), false)
+})
 
 test('the linked user event replaces its echo', () => {
   const got = settleEchoes(state([sent()]), 'macbook:claude:5e383e31', [event()])

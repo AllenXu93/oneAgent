@@ -69,6 +69,83 @@ const surfaces = {
   '@/lib/theme': { ...theme, useTheme: () => ({ c: theme.paletteFor('light'), scheme: 'light', display: theme.defaults }) },
 }
 
+test('outgoing messages reserve thumbnail space without inheriting the composer scroll strip', () => {
+  const strips = [], previews = [], photos = []
+  const native = {
+    ...web,
+    ScrollView: ({ style, children }) => { strips.push(web.StyleSheet.flatten(style)); return children },
+    Pressable: ({ style, children, accessibilityLabel }) => {
+      if (accessibilityLabel.startsWith('预览')) previews.push(web.StyleSheet.flatten(style))
+      return children
+    },
+    Image: props => { photos.push(props); return null },
+  }
+  const thumbnails = component('components/SafeThumbnail.tsx', { 'react-native': native, '@/lib/imageZoom': {} })
+  const drafts = component('components/DraftImages.tsx', {
+    ...surfaces, 'react-native': native, '@/lib/api': {}, '@/lib/imageDrafts': {}, '@/lib/results': {},
+    './ImageLightbox': {}, './SafeThumbnail': thumbnails,
+  })
+  const { EchoRow } = component('components/TurnView.tsx', {
+    ...surfaces, 'react-native': native, '@/lib/conversationPaging': {}, '@/lib/polling': {},
+    '@/lib/summary': {}, '@/lib/format': { clock: () => '12:00' }, '@/lib/turns': {},
+    '@/lib/fileLinkContext': {}, '@/lib/fileLinks': {}, '@/lib/promptDisplay': {},
+    './CopyText': {}, './ResultMedia': {}, './TurnResults': {}, './DraftImages': drafts,
+    './MarkdownView': { MarkdownView: ({ value }) => 'markdown:' + value },
+  })
+  const images = [{ uri: 'file:///screen.png', width: 942, height: 2048 }, { uri: 'file:///second.png' }]
+  const html = renderToStaticMarkup(createElement(EchoRow, { text: '**截图**', images, state: '发送中', pending: true }))
+  assert.match(html, /markdown:\*\*截图\*\*/)
+  assert.equal(strips.length, 0)
+  assert.deepEqual(previews, [{ width: 148, height: 98 }, { width: 148, height: 98 }])
+  assert.deepEqual(photos.map(p => p.source.uri), images.map(p => p.uri))
+  assert.ok(photos.every(p => p.resizeMode === 'contain'))
+  renderToStaticMarkup(createElement(drafts.DraftImages, { images, onRemove: () => {} }))
+  assert.equal(strips.length, 1)
+  assert.equal(strips[0].flexGrow, 0)
+  assert.equal(strips[0].height, 62)
+  assert.deepEqual(previews.at(-1), { width: 58, height: 58 })
+})
+
+test('Markdown wraps two columns in the bubble and limits scrolling to wide tables and code', () => {
+  const scrolls = [], cells = []
+  const native = {
+    ...web,
+    View: ({ style, children }) => {
+      const flat = web.StyleSheet.flatten(style)
+      if (flat?.flexBasis) cells.push(flat)
+      return children
+    },
+    ScrollView: props => { scrolls.push(props); return props.children },
+  }
+  const { MarkdownView } = component('components/MarkdownView.tsx', {
+    ...surfaces, 'react-native': native, '@/lib/fileLinkContext': { useFileLinks: () => null },
+    '@/lib/fileLinks': {}, './CopyText': { CopyText: () => null },
+    'react-native-marked': {
+      Renderer: class { getKey() { return 'block' } },
+      useMarkdown(value, { renderer, styles }) {
+        if (value === 'code') return renderer.code('echo hello', 'sh', styles.code, styles.codeText)
+        const row = values => values.map(text => [createElement(web.Text, { key: text }, text)])
+        const extra = value === 'wide' ? ['备注'] : []
+        return [renderer.table(row(['级别', '内容', ...extra]), [row(['P2', '会自动换行的长描述', ...extra])],
+          styles.table, styles.tableRow, styles.tableCell), createElement(web.Text, { key: 'after' }, '后续正文')]
+      },
+    },
+  })
+  const render = value => renderToStaticMarkup(createElement(MarkdownView, { value }))
+  assert.match(render('narrow'), /P2.*长描述.*后续正文/)
+  assert.equal(scrolls.length, 0)
+  assert.deepEqual(cells.map(style => style.flexGrow), [1, 2, 1, 2])
+  assert.ok(cells.every(style => style.flexShrink === 1))
+  assert.match(render('wide'), /备注/)
+  assert.match(render('code'), /echo hello/)
+  assert.equal(scrolls.length, 2)
+  for (const scroll of scrolls) {
+    assert.equal(scroll.horizontal, true)
+    assert.equal(web.StyleSheet.flatten(scroll.style).flexGrow, 0)
+    assert.equal(web.StyleSheet.flatten(scroll.contentContainerStyle).alignItems, 'flex-start')
+  }
+})
+
 test('search results retain active filters and do not offer an inactive workspace switch', () => {
   const { ListTabs, ListToolbar } = component('components/SessionNavigation.tsx', surfaces)
   const { SessionListHeader } = component('components/SessionListHeader.tsx', {

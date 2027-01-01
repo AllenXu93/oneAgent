@@ -8,6 +8,9 @@ import {
   type Size,
 } from '@/lib/imageZoom'
 
+// Reserve the same space before and after the gateway confirms a message.
+export const messageThumbnailSize = { width: 148, height: 98 } as const
+
 export interface SafeThumbnailProps {
   uri: string
   fileName?: string

@@ -40,6 +40,7 @@ import { fileTargetAtLine } from '@/lib/fileLinks'
 import { legacyReply, messageText } from '@/lib/promptDisplay'
 import { MessageActions } from './CopyText'
 import { DraftImages } from './DraftImages'
+import { MarkdownView } from './MarkdownView'
 import { MessageParts, ResultMediaContext } from './ResultMedia'
 import { TurnResultsEntry } from './TurnResults'
 
@@ -559,12 +560,12 @@ export const TurnRow = memo(
 // EchoRow is a message typed on the phone that the transcript has not caught
 // up with yet, drawn where the real message will land.
 export function EchoRow({ text, at, images, state, pending }: { text: string; at: string; images: DraftImage[]; state: string; pending?: boolean }) {
-  const { c, display } = useTheme()
+  const { c } = useTheme()
   return (
     <View style={styles.userWrap}>
-      <View style={[styles.userBubble, { backgroundColor: c.bubble }]}>
-        {text ? <Text selectable style={[styles.body, { color: c.text, fontSize: display.size, lineHeight: Math.round(display.size * 1.5) }]}>{text}</Text> : null}
-        <DraftImages images={images} />
+      <View style={[styles.userBubble, { backgroundColor: c.bubble, gap: 5 }]}>
+        {text ? <MarkdownView value={text} /> : null}
+        <DraftImages images={images} inMessage />
       </View>
       <View style={styles.stampRow}>
         {pending ? <ActivityIndicator size="small" color={c.muted} /> : <Clock size={10} color={c.muted} strokeWidth={1.8} />}
@@ -611,10 +612,6 @@ const styles = StyleSheet.create({
   assistant: {
     gap: 4,
     marginBottom: 12,
-  },
-  body: {
-    fontSize: 16,
-    lineHeight: 24,
   },
   stamp: {
     fontSize: 12,

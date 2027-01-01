@@ -25,7 +25,7 @@ import { loadResultImage, type ResultImageState } from '@/lib/resultImageLoader'
 import { purgeResults, readResult } from '@/lib/resultCache'
 import { useTheme } from '@/lib/theme'
 import { MarkdownView } from './MarkdownView'
-import { SafeThumbnail } from './SafeThumbnail'
+import { messageThumbnailSize, SafeThumbnail } from './SafeThumbnail'
 
 export interface ResultConnection {
   gateway: string
@@ -239,6 +239,6 @@ export function MessageParts({ parts, text, turnID, renderText }: {
 
 const styles = StyleSheet.create({
   inline: { alignItems: 'flex-start' },
-  thumb: { width: 148, height: 98, borderRadius: 8, borderWidth: StyleSheet.hairlineWidth, alignItems: 'center', justifyContent: 'center', overflow: 'hidden' },
+  thumb: { ...messageThumbnailSize, borderRadius: 8, borderWidth: StyleSheet.hairlineWidth, alignItems: 'center', justifyContent: 'center', overflow: 'hidden' },
   image: { width: '100%', height: '100%' },
 })

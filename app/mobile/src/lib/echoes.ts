@@ -1,4 +1,5 @@
 import type { QueueEntry, TranscriptEvent } from './api'
+import type { Turn } from './turns'
 import type { SummaryRow } from './summary'
 import type { DraftImage } from './imageDrafts'
 import { matchesImagePrompt } from './results.ts'
@@ -19,7 +20,16 @@ export interface Echo {
   // stays off the phone's clock, which may differ from the machine's.
   afterPosition?: number
   afterTurnID?: string
+  /** Last completed transcript turn when sending from an idle session. */
+  completedKey?: string
   after: string
+}
+
+// The watch can announce "running" before delivering the new prompt. That
+// status does not restart the previous turn or make it a valid cancel target.
+export function awaitingNextTurn(echoes: Echo[], latest?: Turn): boolean {
+  return !!latest && echoes.some(echo => echo.completedKey === latest.key &&
+    !(echo.turnID && echo.turnID === latest.id))
 }
 
 // Queued is a message waiting behind the running turn. The turn ID is what
