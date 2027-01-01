@@ -1,7 +1,8 @@
 import { type ComponentRef, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { Image, PanResponder, PixelRatio, Platform, Pressable, StyleSheet, Text, View, type GestureResponderEvent, type LayoutChangeEvent } from 'react-native'
+import { Animated, Image, PanResponder, PixelRatio, Platform, Pressable, StyleSheet, Text, View, type GestureResponderEvent, type LayoutChangeEvent } from 'react-native'
 import { Minus, Plus, RotateCw } from 'lucide-react-native'
 
+import { useTheme } from '@/lib/theme'
 import {
   MAX_ZOOM_SCALE,
   MIN_ZOOM_SCALE,
@@ -54,6 +55,8 @@ export interface ZoomableImageProps {
   onError?: () => void
   onTapImage?: () => void
   onTapBackdrop?: () => void
+  onSwipeDown?: () => void
+  backdropColor?: string
 }
 
 export function ZoomableImage({
@@ -68,7 +71,12 @@ export function ZoomableImage({
   onError,
   onTapImage,
   onTapBackdrop,
+  onSwipeDown,
+  backdropColor,
 }: ZoomableImageProps) {
+  const { reduceMotion } = useTheme()
+  const [dragY] = useState(() => new Animated.Value(0))
+  const swipeRef = useRef({ onSwipeDown, reduceMotion })
   const android = Platform.OS === 'android'
   const effectiveKey = resetKey ?? uri
   const dataUriInfo = useMemo(
@@ -142,11 +150,13 @@ export function ZoomableImage({
     uriRef.current = uri
     onNaturalSizeRef.current = onNaturalSize
     tapCallbacksRef.current = { onTapImage, onTapBackdrop }
-  }, [zoom, viewport, natural, effectiveKey, uri, onNaturalSize, onTapImage, onTapBackdrop])
+    swipeRef.current = { onSwipeDown, reduceMotion }
+  }, [zoom, viewport, natural, effectiveKey, uri, onNaturalSize, onTapImage, onTapBackdrop, onSwipeDown, reduceMotion])
 
   const gestureRef = useRef<{
-    mode: 'none' | 'pan' | 'pinch'
+    mode: 'none' | 'pan' | 'pinch' | 'dismiss'
     moved: boolean
+    lastDragAt: number
     startState: ImageZoomState
     startPoint: Point
     startDistance: number
@@ -156,6 +166,7 @@ export function ZoomableImage({
   }>({
     mode: 'none',
     moved: false,
+    lastDragAt: 0,
     startState: initialZoomState(),
     startPoint: { x: 0, y: 0 },
     startDistance: 0,
@@ -190,14 +201,41 @@ export function ZoomableImage({
 
   useLayoutEffect(() => {
     const gesture = gestureRef.current
+    dragY.setValue(0)
     return () => {
+      dragY.stopAnimation()
       if (gesture.singleTapTimer !== null) clearTimeout(gesture.singleTapTimer)
       gesture.singleTapTimer = null
       gesture.lastTap = null
       gesture.mode = 'none'
       gesture.moved = false
     }
-  }, [effectiveKey])
+  }, [effectiveKey, dragY])
+
+  const resetDrag = () => {
+    if (swipeRef.current.reduceMotion) dragY.setValue(0)
+    else Animated.spring(dragY, {
+      toValue: 0, speed: 24, bounciness: 0, useNativeDriver: true,
+    }).start()
+  }
+
+  const markMoved = () => {
+    const g = gestureRef.current
+    g.moved = true
+    if (g.singleTapTimer !== null) clearTimeout(g.singleTapTimer)
+    g.singleTapTimer = null
+    g.lastTap = null
+  }
+
+  const beginPinch = (points: Point[]) => {
+    const g = gestureRef.current
+    markMoved()
+    dragY.setValue(0)
+    g.mode = 'pinch'
+    g.startState = stateRef.current
+    g.startDistance = touchDistance(points[0], points[1])
+    g.startMidpoint = touchMidpoint(points[0], points[1])
+  }
 
   const touchPoints = (event: GestureResponderEvent): Point[] => {
     const raw = event.nativeEvent.touches
@@ -240,31 +278,29 @@ export function ZoomableImage({
         g.moved = false
         g.startState = stateRef.current
         if (points.length >= 2) {
-          g.mode = 'pinch'
-          g.startDistance = touchDistance(points[0], points[1])
-          g.startMidpoint = touchMidpoint(points[0], points[1])
+          beginPinch(points)
         } else {
           g.mode = 'pan'
           g.startPoint = points[0] ?? { x: viewportRef.current.width / 2, y: viewportRef.current.height / 2 }
         }
       },
+      onPanResponderStart: event => {
+        // Disarm a drag even when the second finger lifts before the next move.
+        const { mode } = gestureRef.current
+        if (mode !== 'none' && mode !== 'pinch' && event.nativeEvent.touches?.length >= 2) {
+          beginPinch(touchPoints(event))
+        }
+      },
       onPanResponderMove: event => {
         const g = gestureRef.current
+        if (g.mode === 'none') return
         const points = touchPoints(event)
         const vp = viewportRef.current
         const nat = naturalRef.current
         if (points.length >= 2) {
           const dist = touchDistance(points[0], points[1])
           const mid = touchMidpoint(points[0], points[1])
-          if (g.mode !== 'pinch') {
-            g.mode = 'pinch'
-            g.moved = true
-            g.startState = stateRef.current
-            g.startDistance = dist
-            g.startMidpoint = mid
-            return
-          }
-          g.moved = true
+          if (g.mode !== 'pinch') return beginPinch(points)
           applyZoom(pinchTransform(g.startState, g.startDistance, g.startMidpoint, dist, mid, vp, nat, EDGE_INSET))
           return
         }
@@ -279,15 +315,38 @@ export function ZoomableImage({
         }
         const dx = pt.x - g.startPoint.x
         const dy = pt.y - g.startPoint.y
-        if (!g.moved && Math.hypot(dx, dy) > 5) {
-          g.moved = true
+        if (!g.moved && Math.hypot(dx, dy) > 6) {
+          markMoved()
+          // Lock once per touch. Horizontal drags and post-pinch pans never dismiss.
+          if (Platform.OS !== 'web' && swipeRef.current.onSwipeDown &&
+            g.startState.scale === MIN_ZOOM_SCALE && dy > Math.abs(dx) * 1.25) {
+            g.mode = 'dismiss'
+          }
         }
-        if (g.moved && stateRef.current.scale > 1.01) {
+        if (g.mode === 'dismiss') {
+          g.lastDragAt = event.nativeEvent.timestamp
+          dragY.setValue(Math.max(0, dy))
+        } else if (g.moved && stateRef.current.scale > 1.01) {
           applyZoom(panBy(g.startState, dx, dy, vp, nat, EDGE_INSET))
         }
       },
-      onPanResponderRelease: event => {
+      onPanResponderRelease: (event, { dx, dy, vy }) => {
         const g = gestureRef.current
+        if (g.mode === 'none') return
+        if (g.mode === 'dismiss') {
+          g.mode = 'none'
+          const limit = Math.max(72, Math.min(144, viewportRef.current.height * 0.16))
+          const dismiss = swipeRef.current.onSwipeDown
+          // PanResponder retains the last velocity even after a stationary hold.
+          const flick = dy >= 36 && vy >= 0.85 && event.nativeEvent.timestamp - g.lastDragAt < 100
+          if (dismiss && stateRef.current.scale === MIN_ZOOM_SCALE && dy > Math.abs(dx) &&
+            (dy >= limit || flick)) {
+            dismiss()
+          } else {
+            resetDrag()
+          }
+          return
+        }
         const wasTap = !g.moved && g.mode === 'pan'
         const pt = touchPoints(event)[0] ?? g.startPoint
         g.mode = 'none'
@@ -326,6 +385,7 @@ export function ZoomableImage({
         }, DOUBLE_TAP_INTERVAL)
       },
       onPanResponderTerminate: () => {
+        if (gestureRef.current.mode === 'dismiss') resetDrag()
         gestureRef.current.mode = 'none'
         gestureRef.current.moved = false
         if (stateRef.current.scale === MIN_ZOOM_SCALE) applyZoom(stateRef.current)
@@ -473,6 +533,14 @@ export function ZoomableImage({
 
   return (
     <View ref={hostRef} onLayout={handleLayout} style={styles.root}>
+      {backdropColor ? (
+        <Animated.View pointerEvents="none" style={[StyleSheet.absoluteFill, {
+          backgroundColor: backdropColor,
+          opacity: dragY.interpolate({
+            inputRange: [0, Math.max(180, viewport.height * 0.45)], outputRange: [1, 0.15], extrapolate: 'clamp',
+          }),
+        }]} />
+      ) : null}
       {unsafeAnimated ? (
         <>
           <Pressable style={StyleSheet.absoluteFill} onPress={onTapBackdrop} />
@@ -485,7 +553,7 @@ export function ZoomableImage({
           </View>
         </>
       ) : viewport.width > 0 && viewport.height > 0 && !waitingAnimatedProbe ? (
-        <View
+        <Animated.View
           pointerEvents="none"
           style={[
             styles.stage,
@@ -496,7 +564,7 @@ export function ZoomableImage({
               backgroundColor: darkSurface ? 'rgba(236,238,242,0.94)' : 'transparent',
               transform: [
                 { translateX: zoom.tx },
-                { translateY: zoom.ty },
+                { translateY: zoom.scale === MIN_ZOOM_SCALE && onSwipeDown ? dragY : zoom.ty },
                 { scale: zoom.scale / layoutScale },
                 { rotate: `${zoom.rotation}deg` },
               ],
@@ -513,7 +581,7 @@ export function ZoomableImage({
             fadeDuration={android ? 0 : undefined}
             style={styles.image}
           />
-        </View>
+        </Animated.View>
       ) : null}
 
       {/* Untransformed full-viewport gesture layer keeps touch coordinates exact. */}

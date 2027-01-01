@@ -76,13 +76,15 @@ export function ImageLightbox({
   const bottomOffset = Math.max(insets.bottom + 14, 18)
 
   const content = (
-    <View style={styles.backdrop}>
+    <View style={[styles.root, !uri && styles.backdrop]}>
       {uri ? (
         <ZoomableImage
           uri={uri}
           fileName={title}
           resetKey={resetKey}
           darkSurface
+          backdropColor={styles.backdrop.backgroundColor}
+          onSwipeDown={visible ? onBack ?? onClose : undefined}
           showControls={hudVisible}
           keyboardEnabled={visible}
           controlsBottom={bottomOffset}
@@ -198,8 +200,8 @@ export function ImageLightbox({
 }
 
 const styles = StyleSheet.create({
+  root: { flex: 1 },
   backdrop: {
-    flex: 1,
     backgroundColor: Platform.OS === 'web' ? 'rgba(0, 0, 0, 0.78)' : 'rgba(0, 0, 0, 0.94)',
   },
   emptyStage: {

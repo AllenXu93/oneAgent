@@ -993,6 +993,110 @@ test('a terminal replaces the sheet contents in the same modal and back still cl
   assert.equal(modal.onRequestClose, close)
 })
 
+// Drive the same responder used by the native full-screen image layer.
+function imageViewer(os, embedded = false, reduceMotion = false) {
+  let responder, layout, zoomIn
+  const log = []
+  const box = props => {
+    if (props.onLayout) layout = props.onLayout
+    if (props.accessibilityLabel === '放大') zoomIn = props.onPress
+    return props.children
+  }
+  const native = {
+    ...web, Platform: { OS: os }, View: box, Pressable: box, Modal: box,
+    PanResponder: { create: config => { responder = config; return { panHandlers: {} } } },
+    Animated: {
+      View: box,
+      Value: class {
+        setValue(y) { log.push(y) }
+        interpolate() { return 1 }
+      },
+      spring: (_, { toValue }) => ({ start: () => log.push('spring:' + toValue) }),
+    },
+  }
+  const mocks = {
+    ...surfaces, 'react-native': native, '@/lib/theme': { useTheme: () => ({ reduceMotion }) },
+    '@/lib/imageZoom': component('lib/imageZoom.ts', {}),
+    'react-native-safe-area-context': { useSafeAreaInsets: () => ({ top: 0, bottom: 0 }) },
+  }
+  const { ImageLightbox } = component('components/ImageLightbox.tsx', {
+    ...mocks, './ZoomableImage': component('components/ZoomableImage.tsx', mocks),
+  })
+  renderToStaticMarkup(createElement(ImageLightbox, {
+    title: 'preview', uri: 'file:///test.png', embedded, onClose: () => log.push('close'),
+    onBack: embedded ? () => log.push('back') : undefined,
+  }))
+  layout({ nativeEvent: { layout: { width: 400, height: 800 } } })
+  const event = (...points) => ({
+    nativeEvent: { timestamp: 1000, touches: points.map(([x, y]) => ({ pageX: x, pageY: y, locationX: x, locationY: y })) },
+  })
+  return {
+    log, zoomIn,
+    start: () => responder.onPanResponderGrant(event([100, 200])),
+    move: (dy, dx = 0) => responder.onPanResponderMove(event([100 + dx, 200 + dy])),
+    secondFinger: () => responder.onPanResponderStart(event([100, 260], [190, 260])),
+    release: (dy, vy = 0, delay = 10) => {
+      const end = event()
+      end.nativeEvent.timestamp += delay
+      responder.onPanResponderRelease(end, { dx: 0, dy, vy })
+    },
+    cancel: () => responder.onPanResponderTerminate(),
+  }
+}
+
+test('dragging an image tracks the finger, rebounds on cancellation and exits one level on release', () => {
+  const draft = imageViewer('ios')
+  draft.start()
+  draft.move(70)
+  draft.release(70)
+  draft.start()
+  draft.move(200)
+  draft.cancel()
+  draft.start()
+  draft.move(150)
+  draft.release(150)
+  assert.deepEqual(draft.log, [70, 'spring:0', 200, 'spring:0', 150, 'close'])
+  const result = imageViewer('android', true, true)
+  result.start()
+  result.move(15)
+  result.release(15, 2)
+  result.start()
+  result.move(50)
+  result.release(50, 1, 400)
+  result.start()
+  result.move(50)
+  result.release(50, 1)
+  assert.deepEqual(result.log, [15, 0, 50, 0, 50, 'back'])
+})
+
+test('pinch, zoomed pan, nonvertical gestures and web never swipe away a preview', () => {
+  const viewer = imageViewer('ios')
+  viewer.start()
+  viewer.move(60)
+  viewer.secondFinger()
+  viewer.move(90)
+  viewer.move(300)
+  viewer.release(300)
+  assert.deepEqual(viewer.log, [60, 0])
+  viewer.start()
+  viewer.move(10, 80)
+  viewer.move(250)
+  viewer.release(250)
+  viewer.start()
+  viewer.move(-120)
+  viewer.release(-120)
+  viewer.zoomIn()
+  viewer.start()
+  viewer.move(250)
+  viewer.release(250)
+  assert.deepEqual(viewer.log, [60, 0])
+  const browser = imageViewer('web')
+  browser.start()
+  browser.move(200)
+  browser.release(200)
+  assert.deepEqual(browser.log, [])
+})
+
 test('the image viewer embeds in results but owns a modal for drafts and conversation images', () => {
   const modals = []
   const { ImageLightbox } = component('components/ImageLightbox.tsx', {
