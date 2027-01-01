@@ -161,6 +161,8 @@ func (a *App) composerPlaceholder(engineID string) string {
 	return "输入消息…"
 }
 
+const composerTextPad = 6
+
 // composerInput is the text field inside a composer card: no border or fill of
 // its own, because the card around it carries both. maxLines caps how far it
 // grows before the field scrolls; the narrow card grows less so the action row
@@ -177,8 +179,9 @@ func (a *App) composerInput(c *ui.Context, draft *string, engineID string) ui.El
 	if size := a.display.Appearance.FontSize; size >= 12 && size <= 20 {
 		input.FontSize(size)
 	}
+	a.markdownInput(c, input, draft)
 	return input.
-		MinHeight(38).Padding(6, 6).Background(c.Theme().Surface).Border(0, c.Theme().Surface).
+		MinHeight(38).Padding(composerTextPad, composerTextPad).Background(c.Theme().Surface).Border(0, c.Theme().Surface).
 		Placeholder(a.composerPlaceholder(engineID))
 }
 
