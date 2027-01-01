@@ -578,7 +578,7 @@ export const api = {
 
   async summary(gateway: string, token: string, ref: Ref, before: number, signal: AbortSignal) {
     const page = await request<SummaryPage & { events?: TranscriptEvent[] }>(
-      gateway, token, sessionPath(ref) + '/events' + query({ view: 'summary', tail: 20, before: before || undefined }), { signal },
+      gateway, token, sessionPath(ref) + '/events' + query({ view: 'summary', include_replies: true, tail: 20, before: before || undefined }), { signal },
     )
     if (!page.turns && Array.isArray(page.events)) throw new ApiError('网关不支持轮次摘要', 501)
     return page

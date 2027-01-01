@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { detailBlocks, mergeSummary, summaryTurns } from '../src/lib/summary.ts'
+import { completeReply, detailBlocks, mergeSummary, summaryTurns } from '../src/lib/summary.ts'
 import { buildTurns } from '../src/lib/turns.ts'
 
 const row = order => ({ key: 'id:t' + order, id: 't' + order, order, user: 'prompt ' + order, reply: 'reply ' + order })
@@ -47,4 +47,45 @@ test('image-only prompts and ordered attachments survive projection and tool exp
   const [tool] = detailBlocks({ blocks: [{ kind: 'tool', tool: { name: 'read', call_id: 'a', output_parts: [image] } }] })
   assert.equal(tool.tool.callId, 'a')
   assert.deepEqual(tool.parts, [image])
+})
+
+test('mobile asks for full answers both on opening and on paging back', async t => {
+  const { api } = await import('../src/lib/api.ts')
+  const calls = []
+  t.mock.method(globalThis, 'fetch', async url => {
+    calls.push(new URL(url).searchParams)
+    return new Response(JSON.stringify({ turns: [], next_cursor: 42 }))
+  })
+  const ref = { machine: 'mac', engine: 'codex', native_id: 'example' }
+  for (const before of [0, 71]) {
+    await api.summary('https://gateway.test', 'token', ref, before, new AbortController().signal)
+  }
+  assert.deepEqual(calls.map(q => [q.get('view'), q.get('include_replies'), q.get('before')]),
+    [['summary', 'true', null], ['summary', 'true', '71']])
+})
+
+test('older gateways fill a preview without expanding tool logs or losing the ordered images', () => {
+  const reply = '长'.repeat(3730) + '末'
+  const image = { type: 'image', attachment_id: 'attachment' }
+  const preview = { ...row(1), reply: reply.slice(0, 200) + '…', reply_truncated: true, tools: 140,
+    reply_parts: [{ type: 'text', text: '预览…' }], reply_message_id: 'answer', images: [image] }
+  const parts = [{ type: 'text', text: reply }, image]
+  const detail = { key: preview.key, blocks: [
+    { kind: 'assistant', text: 'intermediate' },
+    { kind: 'tool', tool: { output: 'hidden' } },
+    { kind: 'assistant', message_id: 'answer', parts },
+    { kind: 'notice', text: 'done' },
+  ] }
+  const full = completeReply(preview, detail)
+  assert.equal(full.reply_truncated, false)
+  assert.equal(full.tools, 140)
+  const history = mergeSummary(undefined, { turns: [full, row(2)], next_cursor: 99 })
+  const [turn] = summaryTurns(history, [], 99)
+  assert.deepEqual(text(turn), ['prompt 1', reply])
+  assert.deepEqual(turn.blocks.at(-1).parts, [image, ...parts])
+  assert.equal(completeReply(preview, { key: preview.key, blocks: [{ kind: 'assistant', text: reply }] }).reply_parts, undefined)
+  assert.throws(() => completeReply(preview, { ...detail, key: 'id:other' }))
+  assert.throws(() => completeReply({ ...preview, reply_message_id: 'new' }, detail))
+  assert.throws(() => completeReply(preview, { key: preview.key, blocks: [] }))
+  assert.equal(preview.reply_truncated, true)
 })

@@ -364,10 +364,12 @@ function ConversationScreen({ scope }: { scope: string }) {
   // a stack of visited sessions does not keep waking up.
   const viewport = useRef({ scope, session: sessionKey, turns: new Set<string>() })
   const [visibleReadMarker, setVisibleReadMarker] = useState('')
+  const [visibleKeys, setVisibleKeys] = useState(() => new Set<string>())
   const [firstTurn, setFirstTurn] = useState(0)
   const onVisible = useCallback(({ viewableItems }: { viewableItems: { item: ConversationItem; index?: number | null }[] }) => {
     const first = viewableItems.find(({ item }) => !('readThrough' in item))
     if (first?.index != null) setFirstTurn(first.index)
+    setVisibleKeys(new Set(viewableItems.map(({ item }) => item.key)))
     viewport.current.turns = new Set(viewableItems.flatMap(({ item }) => item.key.startsWith('id:') ? [item.key.slice(3)] : []))
     setVisibleReadMarker(viewableItems.find(({ item }) => 'readThrough' in item)?.item.key ?? '')
   }, [])
@@ -1251,7 +1253,9 @@ function ConversationScreen({ scope }: { scope: string }) {
               keyExtractor={(item) => item.key}
               renderItem={({ item }) => 'readThrough' in item
                 ? <View style={styles.readMarker} />
-                : <TurnRow turn={item} loadDetail={summary.detail} result={item.id ? turnResults.get(item.id) : undefined} />}
+                : <TurnRow turn={item} loadDetail={summary.detail}
+                    loadReply={canLoad && !!item.summary?.reply_truncated && visibleKeys.has(item.key)}
+                    result={item.id ? turnResults.get(item.id) : undefined} />}
               ListHeaderComponent={
                 <View>
                   {opening && showOpening ? <EchoRow {...opening} state="已发送" /> : null}

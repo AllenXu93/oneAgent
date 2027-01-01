@@ -49,6 +49,12 @@ func TestSummaryHistoryPagesWholeTurns(t *testing.T) {
 		if len(older.Turns) != 1 || older.Turns[0].User != "first" || older.HasEarlier || older.Previous != 0 || !older.Turns[0].ReplyTruncated || len(older.Turns[0].Reply) >= 301 {
 			t.Fatalf("older: %+v", older)
 		}
+		for _, query := range []string{"view=summary&include_replies=true", "view=summary&include_replies=true&tail=1&before=" + strconv.FormatInt(page.Previous, 10)} {
+			full := read(query)
+			if len(full.Events) != 0 || len(full.Turns) == 0 || full.Turns[0].ReplyTruncated || full.Turns[0].Reply != strings.Repeat("A", 301) {
+				t.Fatalf("expected whole first reply without trace for %s: %+v", query, full.Turns)
+			}
+		}
 		detail := read("view=turn&turn_key=" + older.Turns[0].Key)
 		if detail.Turn == nil || detail.Turn.Key != older.Turns[0].Key || len(detail.Turn.Blocks) != 2 || len(detail.Turn.Blocks[1].Text) != 301 {
 			t.Fatalf("detail: %+v", detail.Turn)

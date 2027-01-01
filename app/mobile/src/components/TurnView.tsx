@@ -19,7 +19,7 @@ import {
 
 import type { TranscriptEvent } from '@/lib/api'
 import { useSingleFlight } from '@/lib/polling'
-import { detailBlocks, type StoredTurn } from '@/lib/summary'
+import { detailBlocks, type StoredTurn, type SummaryRow } from '@/lib/summary'
 import { clock } from '@/lib/format'
 import type { DraftImage } from '@/lib/imageDrafts'
 import type { TurnResult } from '@/lib/results'
@@ -348,7 +348,7 @@ function Trace({ turn, hidden, expand, detailState }: {
   return (
     <View style={styles.trace}>
       <Pressable
-        onPress={expand ? () => { setOpen(true); expand() } : foldable ? () => setOpen((value) => !value) : undefined}
+        onPress={expand ? () => { setOpen(!overview?.reply_truncated); expand() } : foldable ? () => setOpen((value) => !value) : undefined}
         style={({ pressed }) => [styles.traceHead, pressed && { backgroundColor: c.pressed }]}
         accessible={foldable}
         accessibilityRole={foldable ? 'button' : undefined}
@@ -435,10 +435,11 @@ function ErrorBlock({ block }: { block: TurnBlock }) {
 
 // TurnRow draws one turn: the messages that are the conversation, and the
 // single fold that holds the work between them.
-function TurnRowBase({ turn: source, result, loadDetail }: {
+function TurnRowBase({ turn: source, result, loadDetail, loadReply }: {
   turn: Turn
   result?: TurnResult
-  loadDetail?: (key: string, signal: AbortSignal) => Promise<StoredTurn>
+  loadDetail?: (row: SummaryRow, signal: AbortSignal) => Promise<StoredTurn | undefined>
+  loadReply?: boolean
 }) {
   const [loaded, setLoaded] = useState<Turn>()
   const [detailState, setDetailState] = useState('')
@@ -447,18 +448,23 @@ function TurnRowBase({ turn: source, result, loadDetail }: {
   const expandable = !!(turn === source && loadDetail && row &&
     (row.tools || row.thinking || row.notices?.length || row.has_intermediate || row.reply_truncated))
   const readDetail = useSingleFlight(row ?? source.key, expandable, async signal => {
-    if (!loadDetail) return
-    setDetailState('正在加载…')
+    if (!loadDetail || !row) return
+    setDetailState(row.reply_truncated ? '正在加载完整回复…' : '正在加载…')
     try {
-      const detail = await loadDetail(source.key, signal)
+      const detail = await loadDetail(row, signal)
       if (!signal.aborted) {
-        setLoaded({ ...source, blocks: detailBlocks(detail) })
+        if (detail) setLoaded({ ...source, blocks: detailBlocks(detail) })
         setDetailState('')
       }
     } catch {
       if (!signal.aborted) setDetailState('加载失败，点击重试')
     }
   })
+  // The list mounts offscreen rows too. Only start a fallback read for
+  // a visible preview. A tap during the read joins the same request.
+  useEffect(() => {
+    if (loadReply) void readDetail()
+  }, [loadReply, readDetail])
   const expand = expandable ? readDetail : undefined
   const parts = useMemo(() => turnParts(turn), [turn])
   const at = traceAt(turn, parts.hidden, parts.final)
@@ -508,7 +514,7 @@ function TurnRowBase({ turn: source, result, loadDetail }: {
 export const TurnRow = memo(
   TurnRowBase,
   (prev, next) =>
-    prev.loadDetail === next.loadDetail && prev.turn.summary === next.turn.summary &&
+    prev.loadDetail === next.loadDetail && prev.loadReply === next.loadReply && prev.turn.summary === next.turn.summary &&
     prev.turn.running === next.turn.running && prev.result === next.result && sameEvents(prev.turn.events, next.turn.events),
 )
 
