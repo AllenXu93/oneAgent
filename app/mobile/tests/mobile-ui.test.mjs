@@ -185,6 +185,8 @@ test('search results retain active filters and do not offer an inactive workspac
   assert.match(search, /匹配 2 条会话/)
   assert.match(search, /清除条件/)
   assert.match(search, /未读 1/)
+  assert.match(search, />置顶</)
+  assert.doesNotMatch(search, /关注/)
   assert.doesNotMatch(search, /工作空间/)
 })
 
@@ -307,6 +309,32 @@ test('session rows show the engine icon once and replace the model with the proj
   }
 })
 
+test('status and time share a trailing column outside the child disclosure', () => {
+  const { SessionRow } = component('components/SessionRow.tsx', {
+    ...surfaces, '@/lib/format': component('lib/format.ts', {}),
+    './StatusDot': { StatusDot: () => 'STATUS' },
+    'lucide-react-native': { ...icons, Pin: () => 'PIN', ChevronRight: () => 'EXPAND' },
+    'react-native': {
+      ...web,
+      Pressable: ({ children, style, accessibilityState }) => {
+        const flat = web.StyleSheet.flatten(style)
+        const tag = accessibilityState ? 'button' : flat.alignItems === 'flex-end' ? 'aside' : 'main'
+        return createElement(tag, null, children)
+      },
+    },
+  })
+  for (const childCount of [0, 3]) {
+    const html = renderToStaticMarkup(createElement(SessionRow, {
+      session: { title: 'title', machine: 'mac', status: 'failed', updated_at: new Date().toISOString(), pin: { value: true } },
+      childCount, onToggle: () => {},
+    }))
+    assert.match(html, /<main>.*title.*PIN.*mac.*<\/main>/)
+    assert.match(html, /<aside>.*STATUS.*刚刚.*<\/aside>/)
+    assert.equal(html.includes('EXPAND'), !!childCount)
+    assert.equal(html.match(/刚刚/g)?.length, 1)
+  }
+})
+
 test('running rows have a spinner, other alerts have dots and status names remain accessible', () => {
   const tones = []
   const { SessionRow } = component('components/SessionRow.tsx', {
@@ -352,8 +380,8 @@ test('a nested session exposes unread, pin, response and machine states to the s
     './StatusDot': component('components/StatusDot.tsx', surfaces),
   })
   const row = renderToStaticMarkup(createElement(SessionRow, {
-    rowKey: 'session:example', unread: true, childCount: 3, followed: true,
-    onFollow: () => {}, onToggle: () => {}, onPress: () => {}, onReveal: () => {},
+    rowKey: 'session:example', unread: true, childCount: 3,
+    onToggle: () => {}, onPress: () => {}, onReveal: () => {},
     session: {
       status: 'incomplete', incomplete_reason: 'input_required', pin: { value: true },
       native_id: 'child', parent_thread_id: 'parent', machine: 'demo', title: 'answer', engine: 'codex',
@@ -362,7 +390,7 @@ test('a nested session exposes unread, pin, response and machine states to the s
   assert.match(row, /打开子 Agent answer，待回答，已置顶，未读，demo，codex/)
   assert.doesNotMatch(row, />待回答</)
   assert.match(row, /展开 answer 的子 Agent，3 个/)
-  assert.match(row, /取消关注 answer/)
+  assert.doesNotMatch(row, /关注/)
 })
 
 test('cold launch covers credential restore and only waits for an empty, healthy home feed', () => {

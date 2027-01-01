@@ -24,9 +24,9 @@ func (a *App) conversationSlashCommands() []slashItem {
 		{name: "btw", desc: "打开独立侧聊，可连续追问", run: a.askBTW},
 		{name: "fork", desc: "从当前对话创建分支", run: a.slashFork},
 		{name: "review", desc: "选择评审 Agent 并自动修复 · /review agy · status / stop / resume", run: a.slashReview},
-		{name: "watch", desc: "关注一个会话；/watch <关键词> 筛选", run: a.slashWatch},
+		{name: "watch", desc: "置顶会话，用 /watch <关键词> 筛选", run: a.slashWatch},
 		{name: "new", desc: "用当前 agent 和目录新建会话", run: func(args string) { a.newConversation(args, false) }},
-		{name: "new-and-watch", desc: "新建会话并关注它", run: func(args string) { a.newConversation(args, true) }},
+		{name: "new-and-watch", desc: "新建会话并置顶它", run: func(args string) { a.newConversation(args, true) }},
 	}
 }
 
@@ -191,8 +191,8 @@ func lastReplyMessageID(turns []*model.Turn) string {
 	return ""
 }
 
-// slashWatch opens the session picker. Following a session keeps its row in
-// 关注 after it ends; the words after the command filter the list, so
+// slashWatch opens the session picker. Pinning a session keeps its row in
+// 置顶 after it ends; the words after the command filter the list, so
 // "/watch 计价" finds it without scrolling.
 func (a *App) slashWatch(args string) {
 	if a.detail == nil {
@@ -221,8 +221,8 @@ func (a *App) watchPanel(c *ui.Context, anchor ui.Element) {
 		if strings.TrimSpace(title) == "" {
 			title = key
 		}
-		a.receipt = "已关注：" + title
-		a.setFollowed(key, true)
+		a.receipt = "已置顶：" + title
+		a.setPinned(key, true)
 		a.invalidate()
 	})
 	if !open {
@@ -230,13 +230,13 @@ func (a *App) watchPanel(c *ui.Context, anchor ui.Element) {
 	}
 }
 
-// watchSpec lists the sessions /watch can follow. This conversation's own
+// watchSpec lists the sessions /watch can pin. This conversation's own
 // directory comes first: those are the sessions it is most likely to mean,
 // and the rest stay one section below rather than mixed in.
 func (a *App) watchSpec() pickSpec {
 	spec := pickSpec{
 		search:      true,
-		placeholder: "选择要关注的会话",
+		placeholder: "选择要置顶的会话",
 		min:         260,
 		max:         460,
 	}
@@ -267,7 +267,7 @@ func (a *App) watchSpec() pickSpec {
 		case s.Remote || (s.Machine != "" && s.Machine != cur.Machine):
 			note = s.Machine + " · " + note
 		}
-		opt := pickOption{label: label, value: s.Key, note: note, tip: s.CWD, checked: s.Followed}
+		opt := pickOption{label: label, value: s.Key, note: note, tip: s.CWD, checked: s.Pinned}
 		if curDir != "" && strings.TrimRight(s.CWD, "/") == curDir && s.Machine == cur.Machine {
 			same.options = append(same.options, opt)
 		} else {
@@ -286,7 +286,7 @@ func (a *App) watchSpec() pickSpec {
 // newConversation starts a conversation of its own with the agent, directory
 // and model of the one being read, which is what "oneagent new" does from a
 // shell. Without text it opens the new-conversation window instead, where the
-// first message can be written. follow keeps it in 关注 afterwards.
+// first message can be written. follow pins it afterwards.
 func (a *App) newConversation(args string, follow bool) {
 	if a.detail == nil {
 		return

@@ -16,7 +16,6 @@ import {
   Archive,
   CircleHelp,
   Pin,
-  Star,
 } from 'lucide-react-native'
 
 import { MenuRow, Sheet, SheetSection } from '@/components/Sheet'
@@ -26,12 +25,13 @@ import { AssistantPanel } from '@/components/AssistantPanel'
 import { BoardFilters, ListTabs, ListToolbar, SearchScope } from '@/components/SessionNavigation'
 import { SessionListHeader, summaryStatuses } from '@/components/SessionListHeader'
 import { SwipeRow } from '@/components/SwipeRow'
-import { ApiError, api, errorMessage, refOf, type MessageHit, type Session, type SessionFlags } from '@/lib/api'
+import { ApiError, api, errorMessage, refOf, type MessageHit, type Session } from '@/lib/api'
 import { useAuth } from '@/lib/auth'
 import { hapticLight } from '@/lib/haptics'
-import { legacyFollows, mergeSessionFlags, readFollows, writeFollows } from '@/lib/follows'
+import { legacyFollows, mergeSessionFlags, readFollows, togglePinFlags, withPins, writeFollows } from '@/lib/follows'
 import {
   listStatusMatches,
+  relative,
   listStatuses,
   title,
   inActivityWindow,
@@ -123,7 +123,7 @@ function SessionList() {
   const [assistant, setAssistant] = useState(false)
   const [mode, setMode] = useState<MyMode>('recent')
   const [windowChoice, setWindowChoice] = useState<Window>('all')
-  const [followedOnly, setFollowedOnly] = useState(false)
+  const [pinnedOnly, setPinnedOnly] = useState(false)
   const [menu, setMenu] = useState<ListMenu>(null)
   const [filterGroup, setFilterGroup] = useState<FilterGroup>('workspace')
   const [boardExpanded, setBoardExpanded] = useState<Record<string, boolean>>({})
@@ -145,7 +145,7 @@ function SessionList() {
   })
   const retrySearch = search.retry
 
-  const searchable = useMemo(() => {
+  const searchRows = useMemo(() => {
     if (!search.page) return messageSearch ? noSessions : sessions
     const byKey = new Map(applyTitles(search.page.sessions, titles).map(row => [refOf(row), row]))
     for (const row of sessions) {
@@ -162,6 +162,8 @@ function SessionList() {
     }
     return Array.from(byKey.values())
   }, [search.page, searchText, sessions, titles, messageSearch])
+
+  const searchable = useMemo(() => withPins(searchRows, followed), [searchRows, followed])
 
   const load = useCallback(async (mode: 'initial' | 'refresh') => {
     setError('')
@@ -232,15 +234,11 @@ function SessionList() {
     }
   }, [gateway, token, scope, sessions, followed])
 
-  const toggleFlag = useCallback(
-    async (session: Session, field: keyof SessionFlags) => {
+  const togglePin = useCallback(
+    async (session: Session) => {
       if (!token) return
-      const key = refOf(session)
-      const current = session[field]
-      const value = !(current?.value ?? (field === 'follow' && followed.has(key)))
-      const at = Math.max(Date.now(), (current?.at ?? 0) + 1)
       try {
-        await api.setSessionFlags(gateway, token, { [key]: { [field]: { value, at } } })
+        await api.setSessionFlags(gateway, token, { [refOf(session)]: togglePinFlags(session) })
         setError('')
         if (searchText) retrySearch()
         await refresh()
@@ -249,10 +247,8 @@ function SessionList() {
         setError(errorMessage(caught))
       }
     },
-    [gateway, token, followed, signOut, refresh, searchText, retrySearch],
+    [gateway, token, signOut, refresh, searchText, retrySearch],
   )
-  const toggleFollow = useCallback((session: Session) => void toggleFlag(session, 'follow'), [toggleFlag])
-
   // Archiving is a command to the machine that owns the session. The feed
   // owns the list, so re-read it once the machine has taken the row.
   const archive = useCallback(
@@ -309,7 +305,7 @@ function SessionList() {
     [catalog, groups, machine, workspaces],
   )
   const filterCount = workspaceChoices.length + engineChoices.length + statusChoices.length +
-    Number(windowChoice !== 'all') + Number(followedOnly) + Number(unreadOnly)
+    Number(windowChoice !== 'all') + Number(pinnedOnly) + Number(unreadOnly)
 
   const unread = useMemo(() => unreadSessions(sessions, read), [sessions, read])
   const unreadTotal = useMemo(() => unreadConversations(sessions, unread), [sessions, unread])
@@ -326,7 +322,7 @@ function SessionList() {
       (!engineChoices.length || engineChoices.includes(session.engine)))
     const matches = eligible.filter(session => {
       const key = sessionKey(session)
-      if (followedOnly && !(session.follow?.value ?? followed.has(key))) return false
+      if (pinnedOnly && !session.pin?.value) return false
       if (unreadOnly && !resultUnread.has(key)) return false
       if (!inActivityWindow(session, cutoff, mode !== 'board')) return false
       return !!search.page || matchesSession(session, searchText)
@@ -335,13 +331,13 @@ function SessionList() {
       ? matches.filter(session => statusChoices.some(status => listStatusMatches(session, status, now)))
       : matches
     return {
-      rows: withAncestors(direct, search.page ? [...sessions, ...eligible] : eligible),
+      rows: withAncestors(direct, search.page ? [...withPins(sessions, followed), ...eligible] : eligible),
       matches: new Set(direct.map(sessionKey)),
       unreadCount: unreadConversations(direct, resultUnread),
       summary: summaryStatuses.map(status => matches.filter(session => listStatusMatches(session, status, now)).length),
     }
   }, [searchable, sessions, search.page, searchText, machine, engineChoices, workspaceChoices, groups,
-    mode, windowChoice, statusChoices, now, followed, followedOnly, unreadOnly, resultUnread])
+    mode, windowChoice, statusChoices, now, followed, pinnedOnly, unreadOnly, resultUnread])
 
   useEffect(() => {
     listRef.current?.scrollToOffset({ offset: 0, animated: false })
@@ -379,7 +375,7 @@ function SessionList() {
     setWorkspaceChoices([])
     setStatusChoices([])
     setWindowChoice('all')
-    setFollowedOnly(false)
+    setPinnedOnly(false)
     setUnreadOnly(false)
   }
 
@@ -506,7 +502,6 @@ function SessionList() {
           const session = item.session
           if (!session) return null
           const key = sessionKey(session)
-          const isFollowed = session.follow?.value ?? followed.has(key)
           return (
             <SwipeRow
               open={openRow === item.key}
@@ -517,27 +512,12 @@ function SessionList() {
               }
               actions={[
                 {
-                  key: 'favorite',
-                  label: isFollowed ? '取消关注' : '关注',
-                  icon: (
-                    <Star
-                      size={17}
-                      color={c.sidebar}
-                      fill={isFollowed ? c.sidebar : 'transparent'}
-                      strokeWidth={1.8}
-                    />
-                  ),
-                  background: c.warning,
-                  foreground: c.sidebar,
-                  onPress: () => toggleFollow(session),
-                },
-                {
                   key: 'pin',
                   label: session.pin?.value ? '取消置顶' : '置顶',
                   icon: <Pin size={17} color={c.sidebar} strokeWidth={1.8} />,
                   background: c.accent,
                   foreground: c.sidebar,
-                  onPress: () => void toggleFlag(session, 'pin'),
+                  onPress: () => void togglePin(session),
                 },
                 {
                   key: 'archive',
@@ -552,6 +532,7 @@ function SessionList() {
               <SessionRow
                 session={session}
                 rowKey={item.key}
+                updated={relative(session.updated_at)}
                 onReveal={setOpenRow}
                 label={item.name}
                 workspaceName={workspaceOf(session, workspaces)?.name}
@@ -565,8 +546,6 @@ function SessionList() {
                 depth={item.depth}
                 workspaceTree={mode === 'workspace' && !searchText}
                 unread={unread.has(key) || resultUnread.has(key)}
-                followed={isFollowed}
-                onFollow={toggleFollow}
                 onToggle={toggleAgents}
                 onPress={board ? preview : open}
               />
@@ -582,8 +561,8 @@ function SessionList() {
             statusChoices={statusChoices}
             selectStatus={status => setStatusChoices(current => current.length === 1 && current[0] === status ? [] : [status])}
             query={query}
-            followedOnly={followedOnly}
-            toggleFollowed={() => setFollowedOnly(value => !value)}
+            pinnedOnly={pinnedOnly}
+            togglePinned={() => setPinnedOnly(value => !value)}
             unreadCount={selection.unreadCount}
             unreadOnly={unreadOnly}
             toggleUnread={() => setUnreadOnly(value => !value)}
@@ -724,7 +703,7 @@ function SessionList() {
                   if (quickFilter) setMenu(null)
                 }} />)}
               {filterGroup === 'display' && <>
-                <MenuRow label="仅关注" selected={followedOnly} toggle onPress={() => setFollowedOnly(value => !value)} />
+                <MenuRow label="仅置顶" selected={pinnedOnly} toggle onPress={() => setPinnedOnly(value => !value)} />
                 <MenuRow label="只看未读" selected={unreadOnly} toggle onPress={() => setUnreadOnly(value => !value)} />
               </>}
             </SheetSection>

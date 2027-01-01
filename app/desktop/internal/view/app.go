@@ -71,11 +71,11 @@ type App struct {
 	// chosen workspaces, and whether the older-than-a-month
 	// rows are unfolded. machines is the last fleet reading, for the picker's
 	// online marks; the picker falls back to the names the rows carry.
-	homeMachine           string
-	workspaceChoices      []string
-	homeOlder             bool
-	homeFollowedCollapsed bool
-	machines              []model.Machine
+	homeMachine         string
+	workspaceChoices    []string
+	homeOlder           bool
+	homePinnedCollapsed bool
+	machines            []model.Machine
 	// windowChoice limits either sidebar view by the last update time.
 	windowChoice  string
 	filterSection string

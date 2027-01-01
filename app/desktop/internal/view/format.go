@@ -311,11 +311,6 @@ var watchMark = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" 
 <path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" d="M10 19.5a2.2 2.2 0 0 0 4 0"/>
 </svg>`))
 
-// starMark sits before a followed row's title.
-var starMark = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
-<path fill="currentColor" d="M12 3.2l2.7 5.6 6.1.9-4.4 4.3 1 6.1L12 17.2l-5.4 2.9 1-6.1-4.4-4.3 6.1-.9L12 3.2Z"/>
-</svg>`))
-
 // copyMark is the message action that puts its text on the clipboard.
 var copyMark = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
 <rect x="9" y="9" width="12" height="12" rx="2.2" fill="none" stroke="currentColor" stroke-width="1.9"/>

@@ -176,24 +176,8 @@ func (a *App) setPinned(key string, pinned bool) {
 		a.onMain(func() {
 			a.sidebarResult("置顶", err)
 			if err == nil {
-				a.reloadList()
-			}
-			if a.win != nil {
-				a.win.Invalidate()
-			}
-		})
-	}()
-}
-
-// setFollowed keeps a session in the 关注 view, or lets it age out again.
-func (a *App) setFollowed(key string, followed bool) {
-	go func() {
-		err := a.src.SetFollowed(context.Background(), key, followed)
-		a.onMain(func() {
-			a.sidebarResult("关注", err)
-			if err == nil {
-				if followed {
-					a.homeFollowedCollapsed = false
+				if pinned {
+					a.homePinnedCollapsed = false
 				}
 				a.reloadList()
 			}

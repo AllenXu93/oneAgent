@@ -49,9 +49,6 @@ type Source interface {
 	SetArchived(ctx context.Context, key string, archived bool) error
 	// SetPinned keeps a session at the top of its sidebar group.
 	SetPinned(ctx context.Context, key string, pinned bool) error
-	// SetFollowed keeps a session in the 关注 view even when it is no longer
-	// recently active.
-	SetFollowed(ctx context.Context, key string, followed bool) error
 	// MarkRead records the read timestamp for each session key.
 	MarkRead(ctx context.Context, marks map[string]time.Time) error
 	// Theme is the window's chosen color palette, empty for the default. It

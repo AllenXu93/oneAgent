@@ -515,7 +515,7 @@ func TestSlashModelAndEffortTakeArguments(t *testing.T) {
 }
 
 // TestWatchCommandPicksTheSessionToFollow: /watch asks which session to keep
-// in 关注, listing this conversation's directory before the others; the words
+// in 置顶, listing this conversation's directory before the others; the words
 // after the command narrow the list.
 func TestWatchCommandPicksTheSessionToFollow(t *testing.T) {
 	fs := newFakeSource(t)
@@ -549,9 +549,9 @@ func TestWatchCommandPicksTheSessionToFollow(t *testing.T) {
 	waitUntil(t, app, "the chosen session", func() bool {
 		fs.mu.Lock()
 		defer fs.mu.Unlock()
-		return len(fs.followed) == 1 && fs.followed[0] == "c:codex:n2"
+		return len(fs.pinned) == 1 && fs.pinned[0] == "c:codex:n2"
 	})
-	if app.receipt != "已关注：Pagination test" {
+	if app.receipt != "已置顶：Pagination test" {
 		t.Fatalf("receipt = %q", app.receipt)
 	}
 	if app.pickOpen != "" {
@@ -764,8 +764,8 @@ func TestNewCommandStartsASession(t *testing.T) {
 	if req.Text != "修一下计价" || req.Engine != "claude" || req.Dir != "/repo/oneAgent" {
 		t.Fatalf("started %+v, want the current agent and directory", req)
 	}
-	if len(fs.followed) != 0 {
-		t.Fatalf("/new followed the session: %v", fs.followed)
+	if len(fs.pinned) != 0 {
+		t.Fatalf("/new pinned the session: %v", fs.pinned)
 	}
 }
 
@@ -778,10 +778,10 @@ func TestNewAndWatchFollowsWhatItStarts(t *testing.T) {
 	app.newConversation("修一下计价", true)
 	app.watching.Wait()
 
-	waitUntil(t, app, "the new session to be followed", func() bool {
+	waitUntil(t, app, "the new session to be pinned", func() bool {
 		fs.mu.Lock()
 		defer fs.mu.Unlock()
-		return len(fs.followed) == 1 && fs.followed[0] == "m:new"
+		return len(fs.pinned) == 1 && fs.pinned[0] == "m:new"
 	})
 }
 
@@ -804,7 +804,7 @@ func TestNewAndWatchOnARemoteMachineWaitsForItsCatalog(t *testing.T) {
 	waitUntil(t, app, "the remote session to start", func() bool {
 		fs.mu.Lock()
 		defer fs.mu.Unlock()
-		return len(fs.newReqs) == 1 && len(fs.followed) == 1
+		return len(fs.newReqs) == 1 && len(fs.pinned) == 1
 	})
 
 	fs.mu.Lock()
@@ -817,8 +817,8 @@ func TestNewAndWatchOnARemoteMachineWaitsForItsCatalog(t *testing.T) {
 		req.Machine != "linuxbox" || req.Model != "claude-sonnet-5" || req.Effort != "high" {
 		t.Fatalf("started %+v, want the same machine, agent, model and effort", req)
 	}
-	if len(fs.followed) != 1 || fs.followed[0] != "r:linuxbox:claude:new" {
-		t.Fatalf("followed = %v, want the new session", fs.followed)
+	if len(fs.pinned) != 1 || fs.pinned[0] != "r:linuxbox:claude:new" {
+		t.Fatalf("pinned = %v, want the new session", fs.pinned)
 	}
 	if app.newChat != nil {
 		t.Fatal("the new-conversation window is still open after the turn started")

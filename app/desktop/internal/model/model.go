@@ -47,12 +47,8 @@ type Session struct {
 	Updated          time.Time `json:"updated_at"`
 	Active           bool      `json:"active"`
 	Archived         bool      `json:"archived,omitempty"`
-	// Pinned keeps a session at the top of its group. It is the desktop's own
-	// preference, not something the session stores.
+	// Pinned includes legacy follows synchronized from older clients.
 	Pinned bool `json:"pinned,omitempty"`
-	// Followed keeps a session in the 关注 view after it stops being recent.
-	// Like Pinned, it is the window's own preference.
-	Followed bool `json:"followed,omitempty"`
 	// Unread says the session changed since the window last read it. The
 	// agent CLIs have no read state, so the window keeps its own.
 	Unread bool `json:"unread,omitempty"`

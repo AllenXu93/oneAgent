@@ -236,7 +236,7 @@ func homeGroups(sessions []*model.Session, now time.Time, branches sessionBranch
 type homeTimeline struct {
 	rows     []homeItem
 	older    int
-	followed int
+	pinned   int
 	metas    map[string]homeRowMeta
 	branches sessionBranches
 	parents  map[string]string
@@ -255,33 +255,33 @@ func (a *App) buildHomeTimeline(sessions []model.Session) homeTimeline {
 	for i := range sessions {
 		s := &sessions[i]
 		rows[i] = s
-		if s.Followed && !s.Archived {
+		if s.Pinned && !s.Archived {
 			delete(parents, s.Key)
 		}
 	}
 	now := time.Now()
 	all, branches := groupSessions(rows, parents, now)
 	timeline.branches, timeline.parents = branches, parents
-	var followed []*model.Session
+	var pinned []*model.Session
 	roots := all[:0]
 	for _, s := range all {
-		if s.Followed && !s.Archived {
-			followed = append(followed, s)
+		if s.Pinned && !s.Archived {
+			pinned = append(pinned, s)
 		} else {
 			roots = append(roots, s)
 		}
 	}
 	groups, older := homeGroups(roots, now, branches)
-	timeline.rows = make([]homeItem, 0, len(roots)+len(followed)+len(groups)+2)
+	timeline.rows = make([]homeItem, 0, len(roots)+len(pinned)+len(groups)+2)
 	add := func(header string, group []*model.Session) {
 		timeline.rows = append(timeline.rows, homeItem{key: "header:" + header, header: header})
 		for _, s := range group {
 			timeline.rows = append(timeline.rows, homeItem{key: "session:" + s.Key, session: s})
 		}
 	}
-	if len(followed) > 0 {
-		timeline.followed = len(followed)
-		add("已关注", followed)
+	if len(pinned) > 0 {
+		timeline.pinned = len(pinned)
+		add("已置顶", pinned)
 	}
 	for _, g := range groups {
 		add(g.label, g.sessions)
@@ -306,8 +306,8 @@ func (a *App) homeView(c *ui.Context, timeline homeTimeline) {
 	c.Key("activity-list")
 	a.homeList.KeepOffset = true
 	hidden := 0
-	if a.homeFollowedCollapsed {
-		hidden = timeline.followed
+	if a.homePinnedCollapsed {
+		hidden = timeline.pinned
 	}
 	at := func(i int) homeItem {
 		if i > 0 {
@@ -319,8 +319,8 @@ func (a *App) homeView(c *ui.Context, timeline homeTimeline) {
 	ui.List(c, &a.homeList, len(rows)-hidden, func(i int) {
 		item := at(i)
 		switch {
-		case i == 0 && timeline.followed > 0:
-			a.followedHeader(c, timeline.followed, hidden == 0)
+		case i == 0 && timeline.pinned > 0:
+			a.pinnedHeader(c, timeline.pinned, hidden == 0)
 		case item.session != nil:
 			ui.Column(c).FillWidth().Children(func() { a.homeFamily(c, item.session, timeline, 0) })
 		case item.header != "":
@@ -331,17 +331,17 @@ func (a *App) homeView(c *ui.Context, timeline homeTimeline) {
 	}).TrackScroll(a.sidebarScroll()).Grow(1).FillWidth().Padding(0, 11)
 }
 
-func (a *App) followedHeader(c *ui.Context, count int, open bool) {
+func (a *App) pinnedHeader(c *ui.Context, count int, open bool) {
 	t := c.Theme()
 	ink := a.colors(c).action
 	row := ui.ButtonBase(c).FillWidth().Height(27).Padding(0, 8).AlignItems(ui.Center).Gap(5).Radius(6).
-		Label(fmt.Sprintf("已关注 %d", count)).Expanded(open).Tooltip("已关注的会话不受活跃时间限制")
+		Label(fmt.Sprintf("已置顶 %d", count)).Expanded(open).Tooltip("已置顶的会话不受活跃时间限制")
 	if row.Hovered() {
 		row.Background(t.SurfaceHover)
 	}
 	row.Children(func() {
-		ui.Icon(c, starMark).Size(13, 13).TextColor(ink)
-		ui.Text(c, "已关注").FontSize(12).FontWeight(600)
+		ui.Icon(c, pinMark).Size(13, 13).TextColor(ink)
+		ui.Text(c, "已置顶").FontSize(12).FontWeight(600)
 		ui.Text(c, strconv.Itoa(count)).FontSize(11).TextColor(t.TextMuted)
 		ui.Spacer(c)
 		mark := chevronRightMark
@@ -351,7 +351,7 @@ func (a *App) followedHeader(c *ui.Context, count int, open bool) {
 		ui.Icon(c, mark).Size(12, 12).TextColor(t.TextMuted)
 	})
 	if row.Clicked() {
-		a.homeFollowedCollapsed = open
+		a.homePinnedCollapsed = open
 		a.invalidate()
 	}
 }
@@ -426,9 +426,6 @@ func (a *App) homeRow(c *ui.Context, s *model.Session, meta homeRowMeta, depth i
 					Grow(1).Shrink(1).MinWidth(0).Tooltip(a.sessionTip(s))
 				if showUnread(s) || selected {
 					title.FontWeight(600)
-				}
-				if s.Followed {
-					ui.Icon(c, starMark).Size(11, 11).TextColor(a.colors(c).action).Tooltip("已关注")
 				}
 				if s.Pinned {
 					ui.Icon(c, pinMark).Size(10, 10).TextColor(t.TextMuted)

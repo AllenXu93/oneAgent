@@ -39,7 +39,7 @@ type fakeSource struct {
 	compactNotes   []string
 	quotaCalls     []quotaCall
 	quotaReady     <-chan struct{}
-	followed       []string
+	pinned         []string
 	attachKey      string
 	attachCmd      source.AttachCommand
 	theme          string
@@ -267,11 +267,10 @@ func (f *fakeSource) SetArchived(_ context.Context, key string, archived bool) e
 	f.mu.Unlock()
 	return nil
 }
-func (f *fakeSource) SetPinned(context.Context, string, bool) error { return nil }
-func (f *fakeSource) SetFollowed(_ context.Context, key string, followed bool) error {
+func (f *fakeSource) SetPinned(_ context.Context, key string, pinned bool) error {
 	f.mu.Lock()
-	if followed {
-		f.followed = append(f.followed, key)
+	if pinned {
+		f.pinned = append(f.pinned, key)
 	}
 	f.mu.Unlock()
 	return nil
@@ -2098,9 +2097,9 @@ func TestSidebarLeavesOlderSessionsCollapsed(t *testing.T) {
 }
 
 // Without an explicit time window the activity view includes all ages.
-func TestFollowViewKeepsFollowedSessions(t *testing.T) {
+func TestFollowViewKeepsPinnedSessions(t *testing.T) {
 	now := time.Now()
-	old := model.Session{Key: "old", Title: "old", Updated: now.Add(-72 * time.Hour), Followed: true}
+	old := model.Session{Key: "old", Title: "old", Updated: now.Add(-72 * time.Hour), Pinned: true}
 	stale := model.Session{Key: "stale", Title: "stale", Updated: now.Add(-72 * time.Hour)}
 	recent := model.Session{Key: "recent", Title: "recent", Updated: now}
 	app := &App{

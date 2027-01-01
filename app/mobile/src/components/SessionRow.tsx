@@ -1,6 +1,6 @@
 import { memo, useState } from 'react'
 import { ActivityIndicator, Image, Pressable, StyleSheet, Text, View, type ImageSourcePropType } from 'react-native'
-import { ChevronDown, ChevronRight, CircleHelp, CornerDownRight, Folder, FolderOpen, GitBranch, Layers, Pin, Star } from 'lucide-react-native'
+import { ChevronDown, ChevronRight, CircleHelp, CornerDownRight, Folder, FolderOpen, GitBranch, Layers, Pin } from 'lucide-react-native'
 
 import type { ListRow } from '@/lib/tree'
 import type { Session } from '@/lib/api'
@@ -24,8 +24,8 @@ const engineIcons = new Map<string, ImageSourcePropType>([
 export const SessionRow = memo(function SessionRow({
   session,
   rowKey,
+  updated = relative(session.updated_at),
   onReveal,
-  followed,
   unread,
   label,
   workspaceName,
@@ -38,14 +38,13 @@ export const SessionRow = memo(function SessionRow({
   forcedOpen = false,
   depth = 0,
   workspaceTree = false,
-  onFollow,
   onToggle,
   onPress,
 }: {
   session: Session
   rowKey: string
+  updated?: string
   onReveal: (key: string) => void
-  followed?: boolean
   /** The session changed since the user last opened it. */
   unread?: boolean
   /** Display label; the native title remains on the original session. */
@@ -61,7 +60,6 @@ export const SessionRow = memo(function SessionRow({
   /** Nesting under a workspace or directory row. */
   depth?: number
   workspaceTree?: boolean
-  onFollow?: (session: Session) => void
   onToggle?: (session: Session, isOpen: boolean) => void
   onPress: (session: Session) => void
 }) {
@@ -73,7 +71,7 @@ export const SessionRow = memo(function SessionRow({
   const name = label || title(session)
   const isAgent = !!session.parent_thread_id && session.parent_thread_id !== session.native_id
   // The whole row answers a touch, not just the middle column: pressing the
-  // disclosure or the star lights the row too, so the feedback spans its width.
+  // disclosure or the time lights the row too, so the feedback spans its width.
   const [pressed, setPressed] = useState(false)
   const press = { onPressIn: () => setPressed(true), onPressOut: () => setPressed(false) }
   const engine = session.engine?.trim().toLowerCase()
@@ -86,12 +84,6 @@ export const SessionRow = memo(function SessionRow({
   const meta = [location, session.machine]
     .filter(Boolean)
     .join(' · ')
-  // The time is its own element so a long project name never ellipsizes it
-  // away; the row always ends with "5 分钟前" when the clock is known.
-  const updated = relative(session.updated_at)
-  const time = updated ? (
-    <Text style={[styles.time, { color: c.muted }]} numberOfLines={1}>{updated}</Text>
-  ) : null
   const rowLabel = [
     `${preview ? '预览' : '打开'}${isAgent ? '子 Agent' : '会话'} ${name}`,
     state, session.is_worktree ? '独立工作树' : '', session.pin?.value ? '已置顶' : '', unread ? '未读' : '', session.machine, session.engine, location, updated,
@@ -114,7 +106,7 @@ export const SessionRow = memo(function SessionRow({
         onPress={() => onPress(session)}
         accessibilityRole="button"
         onLongPress={() => onReveal(rowKey)}
-        accessibilityHint="长按显示关注、置顶和归档操作"
+        accessibilityHint="长按显示置顶和归档操作"
         accessibilityActions={[{ name: 'reveal', label: '显示会话操作' }]}
         onAccessibilityAction={({ nativeEvent }) => {
           if (nativeEvent.actionName === 'reveal') onReveal(rowKey)
@@ -155,13 +147,12 @@ export const SessionRow = memo(function SessionRow({
             ) : null}
           </View>
           <View style={styles.metaRow}>
-            {hiddenWaiting ? <Text style={{ color: c.warning, fontSize: 12, fontWeight: '600' }}>子任务待回答</Text> : null}
+            {session.pin?.value ? <Pin size={12} color={c.accent} strokeWidth={2} /> : null}
             {session.is_worktree ? <GitBranch size={13} color={c.muted} /> : null}
-            {session.pin?.value ? <Pin size={13} color={c.text} /> : null}
+            {hiddenWaiting ? <Text numberOfLines={1} style={[styles.childAlert, { color: c.warning }]}>子任务待回答</Text> : null}
             <Text style={[styles.meta, { color: c.muted }]} numberOfLines={1}>
               {meta}
             </Text>
-            {!hasChildren ? time : null}
           </View>
         </View>
       </Pressable>
@@ -181,31 +172,22 @@ export const SessionRow = memo(function SessionRow({
             <Text style={[styles.childCount, { color: hiddenRunning ? c.running : c.muted }]} numberOfLines={1}>{childCount}</Text>
             <Disclosure size={13} color={c.muted} strokeWidth={1.8} />
           </View>
-          {time}
         </Pressable>
       ) : null}
-      <View style={styles.status} pointerEvents="none">
-        {tone === 'run'
-          ? <ActivityIndicator size="small" color={c.running} style={styles.running} />
-          : tone === 'wait' || tone === 'fail' ? <StatusDot size={9} tone={tone} c={c} /> : null}
-      </View>
-      {onFollow ? (
-        <Pressable
-          {...press}
-          onPress={() => onFollow(session)}
-          accessibilityRole="button"
-          accessibilityLabel={`${followed ? '取消关注' : '关注'} ${name}`}
-          accessibilityState={{ selected: followed }}
-          style={styles.follow}
-        >
-          <Star
-            size={15}
-            color={followed ? c.accent : c.muted}
-            fill={followed ? c.accent : 'transparent'}
-            strokeWidth={1.7}
-          />
-        </Pressable>
-      ) : null}
+      <Pressable
+        {...press}
+        accessible={false}
+        onPress={() => onPress(session)}
+        onLongPress={() => onReveal(rowKey)}
+        style={[styles.trailing, !compact && styles.comfortable]}
+      >
+        <View style={[styles.status, !compact && styles.largeStatus]}>
+          {tone === 'run'
+            ? <ActivityIndicator size="small" color={c.running} style={styles.running} />
+            : tone === 'wait' || tone === 'fail' ? <StatusDot size={9} tone={tone} c={c} /> : null}
+        </View>
+        <Text style={[styles.time, { color: c.muted }]} numberOfLines={1}>{updated}</Text>
+      </Pressable>
     </View>
   )
 })
@@ -276,13 +258,24 @@ const styles = StyleSheet.create({
   row: {
     flexDirection: 'row',
     alignItems: 'center',
-    paddingRight: 8,
+    paddingRight: 15,
     minHeight: 52,
     borderBottomWidth: StyleSheet.hairlineWidth,
   },
   comfortable: { minHeight: 68 },
   largeTitle: { fontSize: 16, lineHeight: 22 },
-  status: { width: 26, flexShrink: 0, alignItems: 'center' },
+  trailing: {
+    minWidth: 72,
+    minHeight: 52,
+    flexShrink: 0,
+    alignItems: 'flex-end',
+    justifyContent: 'center',
+    paddingLeft: 6,
+    gap: 4,
+  },
+  status: { height: 19, justifyContent: 'center' },
+  largeStatus: { height: 22 },
+  childAlert: { fontSize: 12, fontWeight: '600', flexShrink: 1 },
   disclosure: {
     flexShrink: 0,
     minWidth: 44,
@@ -364,13 +357,9 @@ const styles = StyleSheet.create({
     lineHeight: 17,
   },
   time: {
+    minHeight: 17,
+    fontVariant: ['tabular-nums'],
     fontSize: 12,
     lineHeight: 17,
-  },
-  follow: {
-    width: 44,
-    minHeight: 44,
-    alignItems: 'center',
-    justifyContent: 'center',
   },
 })
