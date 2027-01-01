@@ -405,6 +405,27 @@ test('conversation navigation keeps page controls for a single long reply and ca
   assert.equal(paging.turnAtPosition(167, 144, 200), 199)
 })
 
+test('pager taps move by screen while holding up finds my input and holding down returns to latest', () => {
+  const buttons = []
+  const calls = []
+  const { ConversationPager } = component('components/ConversationPager.tsx', {
+    ...surfaces, '@/lib/conversationPaging': paging,
+    'react-native': { ...web, Pressable: props => { buttons.push(props); return null } },
+  })
+  renderToStaticMarkup(createElement(ConversationPager, {
+    count: 1, height: 500, first: 0, canGoUp: true, canGoDown: true,
+    onPage: direction => calls.push(direction),
+    onPreviousInput: () => calls.push('previous'),
+    onLatest: () => calls.push('latest'),
+  }))
+  for (const button of buttons) {
+    button.onPress()
+    button.onLongPress()
+  }
+  assert.deepEqual(calls, [-1, 'previous', 1, 'latest'])
+  assert.match(buttons[0].accessibilityHint, /上一条我发的消息/)
+})
+
 test('only linked worktrees get a branch icon and screen reader label, without a path', () => {
   const { SessionRow } = component('components/SessionRow.tsx', {
     ...surfaces,

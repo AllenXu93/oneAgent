@@ -1,5 +1,5 @@
-import { memo, useContext, useEffect, useMemo, useState, type ReactNode } from 'react'
-import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native'
+import { memo, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react'
+import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View, type ViewInstance } from 'react-native'
 import {
   ChevronRight,
   ChevronUp,
@@ -17,6 +17,7 @@ import {
   TriangleAlert,
 } from 'lucide-react-native'
 
+import { inputKey } from '@/lib/conversationPaging'
 import type { TranscriptEvent } from '@/lib/api'
 import { useSingleFlight } from '@/lib/polling'
 import { detailBlocks, type StoredTurn, type SummaryRow } from '@/lib/summary'
@@ -406,7 +407,14 @@ function Trace({ turn, hidden, expand, detailState }: {
   )
 }
 
-function UserBlock({ block, turnID }: { block: TurnBlock; turnID?: string }) {
+type PromptRefs = Map<string, ViewInstance>
+
+function UserBlock({ block, turnID, anchor, promptRefs }: {
+  block: TurnBlock
+  turnID?: string
+  anchor: string
+  promptRefs?: PromptRefs
+}) {
   const { c } = useTheme()
   const links = useFileLinks()
   const media = useContext(ResultMediaContext)
@@ -414,8 +422,12 @@ function UserBlock({ block, turnID }: { block: TurnBlock; turnID?: string }) {
   const body = block.display ?? block
   const text = legacy ? legacyReply(body.text ?? '') : body.text ?? ''
   const parts = legacy ? body.parts?.map(p => p.type === 'text' && p.text ? { ...p, text: legacyReply(p.text) } : p) : body.parts
+  const register = useCallback((node: ViewInstance | null) => {
+    if (node) promptRefs?.set(anchor, node)
+    else promptRefs?.delete(anchor)
+  }, [anchor, promptRefs])
   return (
-    <View style={styles.userWrap}>
+    <View style={styles.userWrap} collapsable={false} ref={register}>
       <View style={[styles.userBubble, { backgroundColor: c.bubble }]}>
         {block.display?.files?.map(path => {
           const target = links && fileTargetAtLine(path, links.cwd)
@@ -449,7 +461,8 @@ function ErrorBlock({ block }: { block: TurnBlock }) {
 
 // TurnRow draws one turn: the messages that are the conversation, and the
 // single fold that holds the work between them.
-function TurnRowBase({ turn: source, result, loadDetail, loadReply }: {
+function TurnRowBase({ turn: source, result, loadDetail, loadReply, promptRefs }: {
+  promptRefs?: PromptRefs
   turn: Turn
   result?: TurnResult
   loadDetail?: (row: SummaryRow, signal: AbortSignal) => Promise<StoredTurn | undefined>
@@ -498,9 +511,11 @@ function TurnRowBase({ turn: source, result, loadDetail, loadReply }: {
     if (index === at) rows.push(trace)
     if (!parts.visible.has(block)) return
     switch (block.kind) {
-      case 'user':
-        rows.push(<UserBlock key={`user-${userIndex++}`} block={block} turnID={turn.id} />)
+      case 'user': {
+        const anchor = inputKey(turn.key, userIndex++)
+        rows.push(<UserBlock key={anchor} anchor={anchor} promptRefs={promptRefs} block={block} turnID={turn.id} />)
         break
+      }
       case 'assistant': {
         const turnID = block === parts.final ? turn.id : undefined
         const replyText = messageText(block.text, block.parts)
@@ -537,7 +552,7 @@ function TurnRowBase({ turn: source, result, loadDetail, loadReply }: {
 export const TurnRow = memo(
   TurnRowBase,
   (prev, next) =>
-    prev.loadDetail === next.loadDetail && prev.loadReply === next.loadReply && prev.turn.summary === next.turn.summary &&
+    prev.promptRefs === next.promptRefs && prev.loadDetail === next.loadDetail && prev.loadReply === next.loadReply && prev.turn.summary === next.turn.summary &&
     prev.turn.running === next.turn.running && prev.result === next.result && sameEvents(prev.turn.events, next.turn.events),
 )
 

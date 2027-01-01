@@ -1059,7 +1059,8 @@ function ConversationScreen({ scope }: { scope: string }) {
   }
 
   const pager = useConversationPager({
-    listRef, turns, view, atBottomRef: atBottom, userMovedRef: userMoved,
+    listRef, turns, view, firstTurn, before: history ? history.before : olderHistory.before,
+    atBottomRef: atBottom, userMovedRef: userMoved,
     hasOlder, olderError: history ? summary.error : olderError,
     loadOlder: history ? summary.older : loadOlder, setNewAt,
   })
@@ -1205,7 +1206,7 @@ function ConversationScreen({ scope }: { scope: string }) {
       </View>
 
       <View style={{ flex: 1 }}>
-        <View style={{ flex: 1 }}>
+        <View ref={pager.viewport} collapsable={false} style={{ flex: 1 }}>
           {/* Until the chosen view's cache hydrates, the transcript below is
               still the previous view's; show a placeholder rather than stale
               turns. */}
@@ -1233,7 +1234,7 @@ function ConversationScreen({ scope }: { scope: string }) {
               keyExtractor={(item) => item.key}
               renderItem={({ item }) => 'readThrough' in item
                 ? <View style={styles.readMarker} />
-                : <TurnRow turn={item} loadDetail={summary.detail}
+                : <TurnRow turn={item} promptRefs={pager.promptRefs} loadDetail={summary.detail}
                     loadReply={canLoad && !!item.summary?.reply_truncated && visibleKeys.has(item.key)}
                     result={item.id ? turnResults.get(item.id) : undefined} />}
               ListHeaderComponent={

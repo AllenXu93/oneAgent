@@ -25,3 +25,25 @@ export function turnAtPosition(y: number, height: number, count: number) {
   const fraction = (y - inset) / (height - 2 * inset)
   return Math.max(0, Math.min(count - 1, Math.round(fraction * (count - 1))))
 }
+
+export type PagerTurn = { key: string; blocks: readonly { kind: string }[] }
+
+// A turn can have several user messages, including image-only steers.
+export function inputKey(turn: string, ordinal: number) {
+  return ordinal + ':' + turn
+}
+
+export function previousInput(turns: readonly PagerTurn[], first: number, top: (key: string) => number | undefined) {
+  for (let i = Math.min(first, turns.length - 1); i >= 0; i--) {
+    const turn = turns[i]
+    let count = 0
+    for (const block of turn.blocks) if (block.kind === 'user') count++
+    while (count > 0) {
+      const key = inputKey(turn.key, --count)
+      const y = top(key)
+      // The first visible turn can start several screens above the reader.
+      // Skip already visible prompts, including one we just aligned.
+      if (y !== undefined ? y < -1 : i < first) return { index: i, key, y }
+    }
+  }
+}
