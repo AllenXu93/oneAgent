@@ -10,17 +10,20 @@ import (
 // Steer keeps additional user messages in a folded turn. The last reply
 // may precede a newly delivered prompt while the turn is still running.
 type Steer struct {
-	Text       string               `json:"text"`
-	Parts      []engine.MessagePart `json:"parts,omitempty"`
-	MessageID  string               `json:"message_id,omitempty"`
-	Time       time.Time            `json:"ts"`
-	AfterReply bool                 `json:"after_reply,omitempty"`
+	Text        string                `json:"text"`
+	Parts       []engine.MessagePart  `json:"parts,omitempty"`
+	MessageID   string                `json:"message_id,omitempty"`
+	Time        time.Time             `json:"ts"`
+	UserDisplay *engine.PromptDisplay `json:"user_display,omitempty"`
+	AfterReply  bool                  `json:"after_reply,omitempty"`
 }
 
 // TurnView is a folded turn: what a list of turns shows without the blocks.
 // A conversation shell renders every turn but the open one from these, so a
 // tool result joining its call cannot change the number of rows on screen.
 type TurnView struct {
+	UserDisplay *engine.PromptDisplay `json:"user_display,omitempty"`
+
 	Scheduled       *ScheduledTask       `json:"scheduled,omitempty"`
 	Key             string               `json:"key"`
 	ID              string               `json:"id,omitempty"`

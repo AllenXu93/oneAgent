@@ -89,6 +89,8 @@ TLS 保护到连接终止点的传输，网关可以读取正文。会话级加�
 | `POST /v1/attachments` | 为指定目标机上传图片，取得有时限的附件 ID | control |
 | `POST /v1/machines/{machine}/directories` | 按层浏览目标机器允许的工作目录 | control |
 | `GET /v1/machines/{machine}` | 该机器的 CLI、模型、技能 | read |
+| `POST /v1/sessions/interactive` | 开启审批与问答，新建请求体与普通入口一致 | control |
+| `POST /v1/sessions/{ref}/turns/{turn}/actions/{action}` | 响应当前托管轮次的审批或问题 | control |
 | `POST /v1/sessions` | 新建会话（支持 `resume/fork/fork_at/name/workspace/worktree`） | control |
 | `GET /v1/machines/{machine}/runs/{request_id}?engine=…` | 查询新建会话的接收结果 | control |
 | `POST /v1/sessions/{ref}/messages` | 发送或排队 | control |
@@ -121,6 +123,8 @@ TLS 保护到连接终止点的传输，网关可以读取正文。会话级加�
 手机为每次新建或续聊生成一个 `request_id`。查询回执时须使用提交时的控制令牌和目标机器。新建还需匹配引擎，仅适用于新会话，排除恢复与分叉。续聊还需匹配完整会话标识。两条查询均只读取已保存的命令结果，返回 `Cache-Control: no-store`。
 
 回执中的 `state` 为 `pending`（仍在处理）、`accepted`（新建仅返回会话及轮次标识，续聊返回原始 `result`）、`rejected`（附 `failure`）或 `unknown`（无法确认）。接收结果和任务执行结果分开判断。`unknown` 不能证明请求未送达。手机只在用户明确选择继续时沿用原 ID、原参数和原附件顺序重试。旧网关没有对应接口、回执异常或暂时断网时，保留记录供稍后核对。
+
+默认视图、聊天视图、折叠历史及轮次详情可在用户消息上附带 `user_display`，包括驱动解析的 `text`、有序 `parts` 和 `files`。折叠历史中的 `steers` 也沿用此字段。原始消息和游标保持不变，图片仍按会话和附件 ID 取回。旧网关省略该字段时，手机只对完整的 Codex 问答信封做兼容处理。
 
 ### 3.1 机器上传（`[upload]`）
 

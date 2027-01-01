@@ -150,11 +150,6 @@ export const SessionRow = memo(function SessionRow({
             >
               {name}
             </Text>
-            {tone === 'run' ? (
-              <ActivityIndicator size="small" color={c.running} style={styles.running} />
-            ) : tone === 'wait' || tone === 'fail' ? (
-              <StatusDot size={9} tone={tone} c={c} />
-            ) : null}
             {unread ? (
               <View style={[styles.unread, { backgroundColor: c.accent }]} />
             ) : null}
@@ -189,6 +184,11 @@ export const SessionRow = memo(function SessionRow({
           {time}
         </Pressable>
       ) : null}
+      <View style={styles.status} pointerEvents="none">
+        {tone === 'run'
+          ? <ActivityIndicator size="small" color={c.running} style={styles.running} />
+          : tone === 'wait' || tone === 'fail' ? <StatusDot size={9} tone={tone} c={c} /> : null}
+      </View>
       {onFollow ? (
         <Pressable
           {...press}
@@ -282,7 +282,9 @@ const styles = StyleSheet.create({
   },
   comfortable: { minHeight: 68 },
   largeTitle: { fontSize: 16, lineHeight: 22 },
+  status: { width: 26, flexShrink: 0, alignItems: 'center' },
   disclosure: {
+    flexShrink: 0,
     minWidth: 44,
     minHeight: 44,
     paddingLeft: 6,

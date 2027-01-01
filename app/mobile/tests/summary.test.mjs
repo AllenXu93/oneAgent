@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { completeReply, detailBlocks, mergeSummary, summaryTurns } from '../src/lib/summary.ts'
-import { buildTurns } from '../src/lib/turns.ts'
+import { legacyReply, messageText } from '../src/lib/promptDisplay.ts'
+import { buildTurns, turnParts } from '../src/lib/turns.ts'
 
 const row = order => ({ key: 'id:t' + order, id: 't' + order, order, user: 'prompt ' + order, reply: 'reply ' + order })
 const event = (order, type, text) => ({ type, text, ts: '', turn_id: 't' + order, turn_order: order })
@@ -88,4 +89,40 @@ test('older gateways fill a preview without expanding tool logs or losing the or
   assert.throws(() => completeReply({ ...preview, reply_message_id: 'new' }, detail))
   assert.throws(() => completeReply(preview, { key: preview.key, blocks: [] }))
   assert.equal(preview.reply_truncated, true)
+})
+
+test('Codex Q&A works from the gateway or a complete cached envelope only', () => {
+  const item = { questionItemId: '["request_user_input_async","call_abc",0]', question: '选哪个？\n补充', answer: '中文' }
+  const wrap = body => '<send_user_message_question_reply>\n' + body + '\n</send_user_message_question_reply>'
+  const raw = wrap(JSON.stringify([item]))
+  const text = '> 选哪个？\n> 补充\n\n中文'
+  assert.equal(legacyReply(raw), text)
+  assert.equal(legacyReply(raw.replaceAll('\\"', '"')), text)
+  assert.equal(legacyReply(wrap(JSON.stringify([item, item]))), text + '\n\n' + text)
+  for (const value of [raw.slice(0, -1), '示例 ' + raw, wrap('[{}]'), wrap('[]'), wrap('not JSON')]) {
+    assert.equal(legacyReply(value), value)
+  }
+  const user_display = { text, files: ['/work/report.md'] }
+  const original = { ...event(1, 'user', raw), user_display }
+  const [live] = buildTurns([original], 'running')
+  assert.equal(live.blocks[0].display, user_display)
+  assert.equal(original.text, raw)
+  assert.equal(detailBlocks({ blocks: [{ kind: 'user', text: raw, user_display }] })[0].display, user_display)
+})
+
+test('summary keeps steers on both sides of the reply, slots and stable unchanged rows', () => {
+  const image = { type: 'image', attachment_id: 'img_a' }
+  const user_display = { text: '回答' }
+  const page = { next_cursor: 10, turns: [{ ...row(1), steers: [
+    { ts: '1', text: 'before', parts: [image] }, { ts: '3', text: 'after', after_reply: true, user_display },
+  ] }] }
+  const history = mergeSummary(undefined, page)
+  const [turn] = summaryTurns(history, [], 10)
+  assert.deepEqual(text(turn), ['prompt 1', 'before', 'reply 1', 'after'])
+  assert.equal(turn.blocks[1].parts[0], image)
+  assert.equal(turn.blocks[3].display, user_display)
+  assert.equal(mergeSummary(history, structuredClone(page)).rows[0], history.rows[0])
+  assert.equal(messageText('caption', [image]), 'caption')
+  const [live] = buildTurns([{ ...event(1, 'assistant', ''), parts: [image] }, event(1, 'assistant', 'end')], 'done')
+  assert.equal(turnParts(live).visible.size, 2)
 })

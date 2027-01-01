@@ -1,4 +1,4 @@
-import type { TranscriptEvent } from './api'
+import type { PromptDisplay, TranscriptEvent } from './api'
 import type { MessagePart } from './results'
 import { busyMessage, waitingMessage, writerConflict } from './sendFailure.ts'
 import { isRunningStatus } from './format.ts'
@@ -30,6 +30,7 @@ export interface TurnTool {
 export type TurnBlockKind = 'user' | 'assistant' | 'thinking' | 'tool' | 'notice' | 'error'
 
 export interface TurnBlock {
+  display?: PromptDisplay
   kind: TurnBlockKind
   time: string
   text?: string
@@ -95,7 +96,7 @@ function blockOf(event: TranscriptEvent, tools: Map<string, TurnBlock>): TurnBlo
   switch (event.type) {
     case 'user':
       if (!event.text?.trim() && !event.parts?.length) return null
-      return { kind: 'user', time, text: event.text, parts: event.parts }
+      return { kind: 'user', time, text: event.text, parts: event.parts, ...(event.user_display && { display: event.user_display }) }
 
     case 'assistant':
       if (!event.text?.trim() && !event.parts?.length) return null
@@ -213,7 +214,7 @@ export function buildTurns(events: TranscriptEvent[], live: string): Turn[] {
   let nativeTurn = ''
   for (const event of mergeTranscriptEvents([], events)) {
     const synthetic = !event.position && /^c\d+$/.test(event.turn_id ?? '')
-    if (synthetic && (!nativeTurn || event.type === 'user' && (event.text?.trim() || event.parts?.length))) {
+    if (synthetic && (!nativeTurn || event.type === 'user' && event.kind !== 'steer' && (event.text?.trim() || event.parts?.length))) {
       nativeTurn = 'native:' + (event.message_id ?? event.ts)
     }
     const key = synthetic ? nativeTurn : event.turn_id
@@ -303,7 +304,8 @@ export function turnParts(turn: Turn): {
         visible.add(block)
         break
       case 'assistant':
-        if (turn.running || block === final) visible.add(block)
+        if (turn.running || block === final ||
+          (block.parts?.some(part => part.type === 'image') && !block.parts.some(part => part.type === 'text' && part.text?.trim()))) visible.add(block)
         else hidden.push(block)
         break
       default:

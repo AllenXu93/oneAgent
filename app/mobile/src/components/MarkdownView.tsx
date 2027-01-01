@@ -115,18 +115,19 @@ function MarkdownViewBase({ value }: { value: string }) {
     () => ({ colors: { text: c.text, code: c.bubble, link: c.accent, border: c.border } }),
     [c],
   )
-  const renderer = useMemo(
-    () => new MessageRenderer(c.bubble, href => {
+  // Marked allocates incrementing keys on the renderer. Start over for
+  // each parse so appending a token keeps preceding native views mounted.
+  const parsed = useMemo(() => ({
+    value, renderer: new MessageRenderer(c.bubble, href => {
       if (!fileLinks) return false
       const target = fileTargetAtLine(href, fileLinks.cwd)
       if (!target) return false
       fileLinks.open(target)
       return true
     }),
-    [c.bubble, fileLinks],
-  )
+  }), [c.bubble, fileLinks, value])
 
-  const elements = useMarkdown(value, { colorScheme: scheme, theme, styles, renderer })
+  const elements = useMarkdown(parsed.value, { colorScheme: scheme, theme, styles, renderer: parsed.renderer })
 
   return <View style={{ flexShrink: 1 }}>{elements}</View>
 }

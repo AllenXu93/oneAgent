@@ -25,7 +25,7 @@ export function useConversationPager<Item extends { key: string }>({
   const [showJump, setShowJump] = useState(false)
   const dragging = useRef(false)
   const retry = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
-  const target = useRef<string | null>(null)
+  const target = useRef<{ key: string; attempts: number } | null>(null)
 
   function cancelJump() {
     dragging.current = false
@@ -107,40 +107,46 @@ export function useConversationPager<Item extends { key: string }>({
   }
 
   function jumpToTurn(index: number) {
+    const turn = turns[index]
+    if (!turn) return
+    beginReading()
     if (index === 0) {
-      if (position.current.offset <= 1) {
-        if (hasOlder) earlier()
-        return
-      }
-      beginReading()
       position.current.offset = 0
       setAtStart(true)
       listRef.current?.scrollToOffset({ offset: 0, animated: false })
       return
     }
-    if (!turns[index]) return
-    beginReading()
-    target.current = turns[index].key
+    target.current = { key: turn.key, attempts: 0 }
     listRef.current?.scrollToIndex({ index, animated: false })
   }
 
   function onScrollToIndexFailed({ index, averageItemLength }: { index: number; averageItemLength: number }) {
-    // Variable-height turns outside the measured window need an approximate
-    // first jump. Retry once, only if prepending history hasn't moved the turn.
-    const key = target.current
-    listRef.current?.scrollToOffset({ offset: index * averageItemLength, animated: false })
-    if (!key || turns[index]?.key !== key) return
-    target.current = null
+    // Use estimates only to mount an unmeasured row. Resolve its key again
+    // after each batch, since older history may have arrived in between.
+    const pending = target.current
+    const list = listRef.current
+    if (!pending || !list || list.props.data?.[index]?.key !== pending.key || pending.attempts >= 3) return
+    if (pending.attempts++ === 0) list.scrollToOffset({ offset: index * averageItemLength, animated: false })
+    clearTimeout(retry.current)
     retry.current = setTimeout(() => {
-      if (listRef.current?.props.data?.[index]?.key === key) {
-        listRef.current.scrollToIndex({ index, animated: false })
+      if (target.current !== pending || listRef.current !== list) return
+      const data = list.props.data
+      if (!data) return
+      for (let i = 0; i < data.length; i++) {
+        if (data[i].key !== pending.key) continue
+        list.scrollToIndex({ index: i, animated: false })
+        return
       }
     }, 120)
   }
 
   function onScroll({ nativeEvent }: NativeSyntheticEvent<NativeScrollEvent>) {
     const { contentOffset, layoutMeasurement, contentSize } = nativeEvent
-    if (!userMovedRef.current) return
+    if (!userMovedRef.current) {
+      // A confirmed native scroll needs no second correction during streaming.
+      if (Math.abs(contentOffset.y - position.current.offset) <= 1) clearTimeout(retry.current)
+      return
+    }
     const end = Math.max(0, contentSize.height - layoutMeasurement.height)
     const y = Math.min(end, Math.max(0, contentOffset.y))
     // Android may report the new viewport before onLayout. An unchanged
@@ -154,12 +160,12 @@ export function useConversationPager<Item extends { key: string }>({
     setShowJump(!atBottomRef.current)
     if (atBottomRef.current) setNewAt(null)
     // Keyboard and layout notifications can repeat the same offset.
-    if (hasOlder && y < 160 && y < previous.offset && !olderError && !atBottomRef.current) void loadOlder()
+    if (dragging.current && hasOlder && y < 160 && y < previous.offset && !olderError && !atBottomRef.current) void loadOlder()
   }
 
   function endDrag(event: NativeSyntheticEvent<NativeScrollEvent>) {
-    dragging.current = false
     onScroll(event)
+    dragging.current = false
   }
 
   return {

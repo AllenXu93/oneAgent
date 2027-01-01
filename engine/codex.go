@@ -561,8 +561,10 @@ func startCodex(ctx context.Context, req Request, sink Sink, probeArgs []string,
 		},
 	}
 	var interactive func(rpcIncoming, func(any) error) bool
-	if req.Interactive && !compact && !req.NoTools {
-		args = slices.Concat([]string{"--enable", "default_mode_request_user_input"}, args)
+	if (req.Interactive || nativeCodexPolicy(req)) && !compact && !req.NoTools {
+		if req.Interactive {
+			args = slices.Concat([]string{"--enable", "default_mode_request_user_input"}, args)
+		}
 		interactive = actions.request
 	}
 	rpc, err := startRPC(ctx, "codex app-server", jsonRPC, req, sink, args, rpcHandlers{
@@ -685,22 +687,38 @@ func (t *codexTurn) result(req Request, procErr error) Result {
 	return result
 }
 
+// A native resume and a subsequent turn of a oneAgent-created session
+// both have Resume set. Only the former delegates policy to Codex.
+func nativeCodexPolicy(req Request) bool {
+	return req.NativePermissions && req.Resume != "" && !req.Fork && !req.Interactive && !req.NoTools && !req.UnsafeBypass
+}
+
+func codexThreadParams(req Request, compact bool) map[string]any {
+	if nativeCodexPolicy(req) {
+		return map[string]any{"cwd": req.CWD}
+	}
+	params := map[string]any{"cwd": req.CWD, "approvalPolicy": "never", "sandbox": "workspace-write"}
+	if req.NoTools {
+		params["sandbox"] = "read-only"
+	} else if req.bypassPermissions() && !compact {
+		params["sandbox"] = "danger-full-access"
+	}
+	if req.Interactive && !compact && !req.NoTools {
+		params["approvalPolicy"], params["sandbox"] = "on-request", "workspace-write"
+		params["approvalsReviewer"] = "user"
+	}
+	return params
+}
+
 // begin runs the handshake and starts the turn. Cold startup is bounded; a caller's
 // cancellation still ends it sooner. noToolsModels is set for a tool-less turn.
 func (t *codexTurn) begin(ctx context.Context, rpc *rpcConn, req Request, noToolsModels map[string]bool) error {
 	ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()
-	if err := initializeCodex(ctx, rpc, (req.Interactive || req.PromptSuggestions) && !t.compact && !req.NoTools); err != nil {
+	if err := initializeCodex(ctx, rpc, (req.Interactive || nativeCodexPolicy(req) || req.PromptSuggestions) && !t.compact && !req.NoTools); err != nil {
 		return err
 	}
-	params := map[string]any{"cwd": req.CWD, "approvalPolicy": "never", "sandbox": "workspace-write"}
-	if req.bypassPermissions() && !t.compact {
-		params["sandbox"] = "danger-full-access"
-	}
-	if req.Interactive && !t.compact && !req.NoTools {
-		params["approvalPolicy"], params["sandbox"] = "on-request", "workspace-write"
-		params["approvalsReviewer"] = "user"
-	}
+	params := codexThreadParams(req, t.compact)
 	model := req.Model
 	switch {
 	case req.NoTools:
@@ -708,7 +726,6 @@ func (t *codexTurn) begin(ctx context.Context, rpc *rpcConn, req Request, noTool
 		if model, err = codexNoToolsModel(ctx, rpc, model, noToolsModels); err != nil {
 			return err
 		}
-		params["sandbox"] = "read-only"
 		if req.SystemPrompt != "" {
 			params["baseInstructions"] = req.SystemPrompt
 		}
@@ -801,7 +818,9 @@ func (t *codexTurn) begin(ctx context.Context, rpc *rpcConn, req Request, noTool
 	thread := t.threadID
 	t.mu.Unlock()
 	turnParams := map[string]any{"threadId": thread, "input": codexInput(req.Prompt, req.Images), "cwd": req.CWD, "clientUserMessageId": messageID()}
-	if !req.bypassPermissions() && !t.compact && !req.NoTools && len(req.AdditionalDirs) > 0 {
+	// Expanding workspace roots replaces the entire native sandbox. For
+	// adopted sessions leave the existing roots and permission profile intact.
+	if !nativeCodexPolicy(req) && !req.bypassPermissions() && !t.compact && !req.NoTools && len(req.AdditionalDirs) > 0 {
 		writableRoots := make([]string, 0, len(req.AdditionalDirs)+1)
 		seen := map[string]bool{}
 		addRoot := func(p string) {

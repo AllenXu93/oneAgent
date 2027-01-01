@@ -2312,6 +2312,13 @@ test('TurnResults component keeps open lightbox in single-picture mode when gall
 
   // 1. Open TurnResultsModal and tap B(v1) -> lightbox at 2/3.
   let currentResult = makeResult([imgA, imgBV1, imgC])
+  const fallback = mountWithCtx({ type: TurnResultsEntry, props: {
+    turnID: turn, result: currentResult, shownImages: new Set([imgBV1.id]),
+  } })
+  const previews = findAll(fallback, n => n.type === 'InlinePicture')
+  assert.deepEqual(previews.map(p => p.props.target.id), ['img_A', 'img_C'])
+  assert.ok(previews.every(p => p.props.target.turnID === turn))
+  assert.deepEqual(previews[0].props.gallery.map(p => p.id), ['img_A', 'img_C'])
   let tree = mountWithCtx({ type: TurnResultsEntry, props: { turnID: turn, result: currentResult } })
   const entryBtn = findAll(tree, n => n.type === 'Pressable' && String(n.props.accessibilityLabel || '').includes('查看本轮结果'))[0]
   assert.ok(entryBtn)

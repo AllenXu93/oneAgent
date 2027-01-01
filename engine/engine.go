@@ -90,14 +90,15 @@ type Event struct {
 	TurnStarted time.Time `json:"turn_started_at,omitzero"`
 	// Seq counts this turn's parsed CLI events. Parsing is deterministic, so a worker
 	// taking over replays the CLI's output and skips the Seqs already written.
-	Seq    int             `json:"seq,omitempty"`
-	Type   string          `json:"type"` // one of the Type constants above
-	Text   string          `json:"text,omitempty"`
-	Parts  []MessagePart   `json:"parts,omitempty"`
-	Tool   string          `json:"tool,omitempty"`
-	CallID string          `json:"call_id,omitempty"`
-	Input  json.RawMessage `json:"input,omitempty"`
-	Output string          `json:"output,omitempty"`
+	Seq         int             `json:"seq,omitempty"`
+	Type        string          `json:"type"` // one of the Type constants above
+	Text        string          `json:"text,omitempty"`
+	UserDisplay *PromptDisplay  `json:"user_display,omitempty"` // optional presentation, never a new prompt
+	Parts       []MessagePart   `json:"parts,omitempty"`
+	Tool        string          `json:"tool,omitempty"`
+	CallID      string          `json:"call_id,omitempty"`
+	Input       json.RawMessage `json:"input,omitempty"`
+	Output      string          `json:"output,omitempty"`
 	// NativeMessageID is a driver-owned native fork point for this message:
 	// Claude's message uuid, or codex-turn:<UUID> on a Codex final reply.
 	// Hosts pass it back unchanged; it is not a oneAgent message or turn ID.
@@ -263,9 +264,10 @@ type Request struct {
 	// Deltas asks the driver to report incremental text before each complete message.
 	// Deltas go only to Sink, never into a transcript, and share a StreamID with the
 	// complete event. A driver that cannot stream simply reports the complete events.
-	Deltas       bool
-	UnsafeBypass bool // explicit local opt-in, never overrides no-tools or interactive mode
-	Interactive  bool // route native approval and user-input requests to the session owner
+	Deltas            bool
+	NativePermissions bool // resume an adopted thread under its native policy, without requesting bypass
+	UnsafeBypass      bool // explicit local opt-in, never overrides no-tools or interactive mode
+	Interactive       bool // route native approval and user-input requests to the session owner
 }
 
 // Sink receives a running turn's output. Unset callbacks are skipped.

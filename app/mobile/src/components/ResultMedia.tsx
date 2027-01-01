@@ -147,7 +147,7 @@ export function InlinePicture({ target, status, gallery }: { target?: PictureTar
   const media = useContext(ResultMediaContext)
   const ready = status === undefined || status === 'ready'
   const connection = media?.connection
-  const retryKey = status === 'missing' && target && connection
+  const retryKey = (status === 'missing' || ready) && target && connection
     ? JSON.stringify([connection.scope, refOf(connection.session), target.turnID, target.id, target.version])
     : undefined
   const [retry, setRetry] = useState<{ key: string; attempt: number }>()
@@ -157,15 +157,15 @@ export function InlinePicture({ target, status, gallery }: { target?: PictureTar
   // An offline fallback cannot confirm that a missing attachment is available again.
   const uri = ready || !picture.offline ? picture.uri : undefined
   const canOpen = !!target && (ready || !!uri)
-  const canRetry = !!retryKey && !uri && !picture.loading
+  const canRetry = !!retryKey && !uri && !picture.loading && (!ready || !!picture.error)
   const enabled = canOpen || canRetry
   return (
     <View style={styles.inline}>
       <Pressable
         disabled={!enabled}
         onPress={() => {
-          if (canOpen && target) media.openImage(target, ready ? gallery : undefined)
-          else if (canRetry && retryKey) setRetry({ key: retryKey, attempt: attempt + 1 })
+          if (canRetry && retryKey) setRetry({ key: retryKey, attempt: attempt + 1 })
+          else if (canOpen && target) media.openImage(target, ready ? gallery : undefined)
         }}
         accessibilityRole={enabled ? 'button' : undefined}
         accessibilityLabel={canRetry ? '重新加载图片' : canOpen ? target?.name || '查看原图' : assetStatus(status)}
@@ -198,7 +198,10 @@ export function MessageParts({ parts, text, turnID, renderText }: {
   const render = renderText ?? ((value: string) => <MarkdownView value={value} />)
   if (!parts?.length) return <>{render(text)}</>
   const normalizedTurnID = validTurnID(turnID)
-  const resolved = resolveMessageImages(parts, normalizedTurnID ? media?.connection.turnResults?.get(normalizedTurnID) : undefined)
+  // Some older pages carry the caption only in text and the slots only in parts.
+  const ordered = text?.trim() && !parts.some(part => part.type === 'text' && part.text?.trim())
+    ? [{ type: 'text' as const, text }, ...parts] : parts
+  const resolved = resolveMessageImages(ordered, normalizedTurnID ? media?.connection.turnResults?.get(normalizedTurnID) : undefined)
   const seen = new Set<string>()
   const gallery: PictureTarget[] = []
   for (const part of resolved) {

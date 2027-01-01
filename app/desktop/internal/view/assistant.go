@@ -672,7 +672,9 @@ func (a *App) assistantChat(c *ui.Context, st *assistantState, name string, thre
 			})
 		} else {
 			st.list.Key = func(i int) any { return data.Messages[i].ID }
-			st.list.FollowAnimation = &ui.Smooth
+			// Pin the measured end directly. Streaming text and media can resize
+			// the last row again before a follow animation has settled.
+			st.list.FollowAnimation = nil
 			fixed, top := a.conversationTopPadding(c, data.Overview != nil && !thread.Archived)
 			if fixed > 0 {
 				ui.Box(c).Height(fixed).Shrink(0)

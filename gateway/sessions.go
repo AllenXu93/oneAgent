@@ -215,6 +215,9 @@ func (g *Gateway) events(w http.ResponseWriter, r *http.Request) error {
 	if p.Before > 0 {
 		transcript.ResultSummaries = g.historyResults(r.Context(), ref, transcript.Events)
 	}
+	if !p.Raw && !p.SkipCanonical && (p.View == session.ViewDefault || p.View == session.ViewChat) {
+		transcript.Events = displayEvents(ref.Engine, transcript.Events)
+	}
 	writeJSON(w, http.StatusOK, transcript)
 	return nil
 }

@@ -31,7 +31,7 @@ function pagerFixture(contentFirst = false) {
   if (contentFirst) content(2600)
   layout(600)
   if (!contentFirst) content(2600)
-  return { ...pager, atBottomRef, calls, layout, content }
+  return { ...pager, atBottomRef, calls, layout, content, list }
 }
 
 function scrollEvent(y, height = 600, content = 2600) {
@@ -212,4 +212,29 @@ test('outgoing bubble follows from history immediately and a later drag takes co
   listProps.onScrollEndDrag(scrollEvent(1200, 600, 2700))
   content(2800)
   assert.deepEqual(calls, [2000, 2100])
+})
+
+test('history prepend keeps the requested turn and a stale failure cannot hijack a page', t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const { controls, listProps, calls, list } = pagerFixture()
+  const failure = { index: 8, averageItemLength: 80 }
+  controls.onTurn(8)
+  listProps.onScrollToIndexFailed(failure)
+  list.props.data = [{ key: 'earlier' }, ...list.props.data]
+  t.mock.timers.tick(140)
+  assert.equal(calls.at(-1), 'turn-9')
+  controls.onTurn(0)
+  listProps.onScroll(scrollEvent(0))
+  listProps.onScrollToIndexFailed(failure)
+  t.mock.timers.tick(300)
+  assert.equal(calls.at(-1), 0)
+  assert.ok(!calls.includes('older'))
+})
+
+test('a confirmed scroll never repeats on the next layout batch', t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const { calls, listProps } = pagerFixture()
+  listProps.onScroll(scrollEvent(2000))
+  t.mock.timers.tick(300)
+  assert.deepEqual(calls, [2000])
 })

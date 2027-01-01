@@ -3,11 +3,11 @@ import {
   ActivityIndicator,
   Image,
   Keyboard,
-  KeyboardAvoidingView,
   Platform,
   Pressable,
   ScrollView,
   StyleSheet,
+  Switch,
   Text,
   TextInput,
   View,
@@ -19,6 +19,7 @@ import { Bot, ChevronDown, ChevronLeft, FolderOpen, History, Monitor } from 'luc
 import { EchoRow } from '@/components/TurnView'
 import { firstMessage, rememberOpening, startedRow, type StartingSession } from '@/lib/startingSession'
 import { useAppForeground } from '@/lib/polling'
+import { KeyboardInset } from '@/components/KeyboardInset'
 import { Composer } from '@/components/Composer'
 import { ModelEffortSheets, type ModelPicker } from '@/components/ModelEffortSheets'
 import { DirectoryPicker, MachinePicker } from '@/components/LocationPicker'
@@ -173,6 +174,8 @@ function NewConversation({ scope }: { scope: string }) {
   const noEngine = !!info?.clis?.length && !engines.length
   const engine = selectNewEngine(suggestion, choice, info?.clis)
   const unavailable = !!info?.clis?.length && !engines.includes(engine)
+  const [interactive, setInteractive] = useState(false)
+  const supportsActions = ['codex', 'claude', 'pi', 'grok', 'agy'].includes(engine.trim())
   const modelCatalog = info?.models?.[engine]
   const models = modelCatalog?.models ?? []
   const selectedModel = models.find(item => item.id === (model || modelCatalog?.default))
@@ -240,7 +243,7 @@ function NewConversation({ scope }: { scope: string }) {
         ...(canFast && serviceTier ? { service_tier: serviceTier } : {}),
       }
       const draft = prepareSend({
-        kind: 'create', input: { machine: m, engine: e, cwd, prompt: text, ...settings },
+        kind: 'create', input: { machine: m, engine: e, cwd, prompt: text, ...settings, interactive: supportsActions && interactive },
       }, images)
       if (draft.kind !== 'create') return false
       Keyboard.dismiss()
@@ -287,10 +290,7 @@ function NewConversation({ scope }: { scope: string }) {
   }
 
   return (
-    <KeyboardAvoidingView style={{ flex: 1, backgroundColor: c.canvas, paddingTop: insets.top }}
-      // The composer already reserves the bottom safe area.
-      keyboardVerticalOffset={Platform.OS === 'ios' ? -insets.bottom : 0}
-      behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+    <View style={{ flex: 1, backgroundColor: c.canvas, paddingTop: insets.top }}>
       <View style={[styles.header, first && { borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: c.border }]}>
         <Pressable onPress={back} accessibilityRole="button" accessibilityLabel="返回" style={button}>
           <ChevronLeft size={23} color={c.text} />
@@ -346,7 +346,7 @@ function NewConversation({ scope }: { scope: string }) {
         </ScrollView>
       )}
 
-      <View style={{ paddingBottom: Math.max(insets.bottom, 6) }}>
+      <View>
         {recovering ? (
           <View style={{ padding: 16 }}><PendingDelivery delivery={delivery} /></View>
         ) : null}
@@ -374,6 +374,13 @@ function NewConversation({ scope }: { scope: string }) {
               <View><ChevronDown size={13} color={c.accent} /></View>
             </Pressable>
           </View>
+          {!first && supportsActions && (
+            <View style={{ flexDirection: 'row', alignItems: 'center', paddingHorizontal: 16, minHeight: 44, gap: 8 }}>
+              <Text style={{ color: c.text }}>审批与问答</Text>
+              <Text style={{ flex: 1, color: c.muted, fontSize: 12 }}>{interactive ? '仅对此会话开启' : '沿用执行机设置'}</Text>
+              <Switch value={interactive} disabled={frozen} onValueChange={setInteractive} accessibilityLabel="审批与问答" />
+            </View>
+          )}
           <Composer starting={!!first} connection={isCurrentConnection} sending={frozen} canQueue={false} onSend={create}
             error={error || (first ? '' : noEngine ? '这台机器没有可用的 Agent，请切换机器' :
               unavailable ? agent + ' 在此机器上不可用，请重新选择 Agent' : '')}
@@ -432,7 +439,8 @@ function NewConversation({ scope }: { scope: string }) {
           setError('')
           setPicker(null)
         }} />
-    </KeyboardAvoidingView>
+      <KeyboardInset />
+    </View>
   )
 }
 

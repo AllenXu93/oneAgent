@@ -3,8 +3,6 @@ import {
   ActivityIndicator,
   Alert,
   FlatList,
-  Keyboard,
-  KeyboardAvoidingView,
   Platform,
   Pressable,
   RefreshControl,
@@ -25,6 +23,7 @@ import { AgentActions } from '@/components/AgentActions'
 import { completionKey, completionOnly, completionTarget, visibleTurns } from '@/lib/completions'
 import { ConversationPager } from '@/components/ConversationPager'
 import { useConversationPager } from '@/lib/useConversationPager'
+import { KeyboardInset } from '@/components/KeyboardInset'
 import { Composer } from '@/components/Composer'
 import { useQueueSync } from '@/lib/queueSync'
 import { MessageQueue } from '@/components/MessageQueue'
@@ -93,7 +92,7 @@ import { markRead } from '@/lib/unread'
 
 const conversationPageSize = 200
 const requireFreshRead = (mode: ConversationRead) => mode === 'action' || mode === 'silent'
-const turnViewability = { itemVisiblePercentThreshold: 1 }
+const turnViewability = { viewAreaCoveragePercentThreshold: 1 }
 
 type ConversationItem = Turn | { key: string; readThrough: string }
 
@@ -125,21 +124,6 @@ export default function SessionScreen() {
 function leaveConversation() {
   if (router.canGoBack()) router.back()
   else router.replace('/')
-}
-
-// Android may resize the whole screen for the keyboard.
-function AndroidBottomInset() {
-  const { bottom } = useSafeAreaInsets()
-  const [visible, setVisible] = useState(() => Keyboard.isVisible())
-  useEffect(() => {
-    const show = Keyboard.addListener('keyboardDidShow', () => setVisible(true))
-    const hide = Keyboard.addListener('keyboardDidHide', () => setVisible(false))
-    return () => {
-      show.remove()
-      hide.remove()
-    }
-  }, [])
-  return visible ? null : <View style={{ height: bottom }} />
 }
 
 function ConversationScreen({ scope }: { scope: string }) {
@@ -369,7 +353,8 @@ function ConversationScreen({ scope }: { scope: string }) {
   const onVisible = useCallback(({ viewableItems }: { viewableItems: { item: ConversationItem; index?: number | null }[] }) => {
     const first = viewableItems.find(({ item }) => !('readThrough' in item))
     if (first?.index != null) setFirstTurn(first.index)
-    setVisibleKeys(new Set(viewableItems.map(({ item }) => item.key)))
+    const keys = viewableItems.map(({ item }) => item.key)
+    setVisibleKeys(previous => previous.size === keys.length && keys.every(key => previous.has(key)) ? previous : new Set(keys))
     viewport.current.turns = new Set(viewableItems.flatMap(({ item }) => item.key.startsWith('id:') ? [item.key.slice(3)] : []))
     setVisibleReadMarker(viewableItems.find(({ item }) => 'readThrough' in item)?.item.key ?? '')
   }, [])
@@ -1219,12 +1204,7 @@ function ConversationScreen({ scope }: { scope: string }) {
         {liveTurn && tone === 'run' && (showJump || detailsOpen) ? <LiveProgress turn={liveTurn} /> : null}
       </View>
 
-      <KeyboardAvoidingView
-        // Keep the safe area outside the measured frame. On iOS the keyboard
-        // animation then covers only the overlap, with no second layout on didShow.
-        style={{ flex: 1, marginBottom: Platform.OS === 'android' ? 0 : insets.bottom }}
-        behavior={Platform.OS === 'web' ? undefined : 'padding'}
-      >
+      <View style={{ flex: 1 }}>
         <View style={{ flex: 1 }}>
           {/* Until the chosen view's cache hydrates, the transcript below is
               still the previous view's; show a placeholder rather than stale
@@ -1301,7 +1281,7 @@ function ConversationScreen({ scope }: { scope: string }) {
                   <UsageFooter events={transcript?.events ?? []} />
                 </>
               }
-              contentContainerStyle={[styles.listContent, pager.visible && styles.pagedContent]}
+              contentContainerStyle={[styles.listContent, styles.pagedContent]}
               refreshControl={
                 <RefreshControl
                   refreshing={refreshing}
@@ -1342,6 +1322,8 @@ function ConversationScreen({ scope }: { scope: string }) {
           <MessageQueue items={queuedItems} sending={sending} onSteer={steerQueued} onRemove={takeBackQueued} />
         ) : null}
 
+        {managed && running && transcript && <AgentActions events={transcript.events}
+          gateway={gateway} token={token} session={ref} />}
         {!readOnly && recovering && <PendingDelivery delivery={delivery} />}
         {!readOnly && (
           <>
@@ -1372,10 +1354,8 @@ function ConversationScreen({ scope }: { scope: string }) {
           />
           </>
         )}
-        {managed && running && transcript && <AgentActions events={transcript.events}
-          gateway={gateway} token={token} session={ref} />}
-        {Platform.OS === 'android' && <AndroidBottomInset />}
-      </KeyboardAvoidingView>
+        <KeyboardInset />
+      </View>
 
       <FilePreview
         visible={fileTarget !== null}

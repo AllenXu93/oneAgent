@@ -1,3 +1,4 @@
+import type { PromptDisplay } from './api'
 import type { MessagePart, TurnResultUpdate } from './results'
 import { turnError, type Turn, type TurnBlock, type TurnTool } from './turns.ts'
 import { waitingMessage } from './sendFailure.ts'
@@ -8,6 +9,8 @@ export interface SummaryRow {
   order: number
   user?: string
   user_parts?: MessagePart[]
+  user_display?: PromptDisplay
+  steers?: { ts: string; text?: string; parts?: MessagePart[]; after_reply?: boolean; user_display?: PromptDisplay }[]
   images?: MessagePart[]
   reply?: string
   reply_parts?: MessagePart[]
@@ -40,6 +43,7 @@ export interface StoredTurn {
     kind: TurnBlock['kind'] | 'compact' | 'watch' | 'writer_wait'
     ts: string
     message_id?: string
+    user_display?: PromptDisplay
     text?: string
     error?: string
     error_kind?: string
@@ -57,7 +61,14 @@ export interface StoredTurn {
 // A refreshed head can overlap pages the reader already opened. Keep the
 // prefix only when the common turn still occupies the same indexed slot.
 export function mergeSummary(history: SummaryHistory | undefined, page: SummaryPage, before = 0): SummaryHistory {
-  const rows = page.turns ?? []
+  // A refreshed head overlaps the visible rows. Preserve identical row
+  // references so TurnRow can skip rebuilding Markdown and image views.
+  const previous = !before && history ? history.rows.slice(-(page.turns?.length || 1)) : []
+  const known = new Map(previous.map(row => [row.key, row]))
+  const rows = (page.turns ?? []).map(row => {
+    const old = known.get(row.key)
+    return old && JSON.stringify(old) === JSON.stringify(row) ? old : row
+  })
   const fresh = { rows, next: page.next_cursor, before: page.previous_cursor ?? 0 }
   if (!history) return fresh
   if (before) {
@@ -88,7 +99,15 @@ function folded(row: SummaryRow): Turn {
   const started = row.started_at ?? ''
   const finished = row.finished_at ?? ''
   const blocks: TurnBlock[] = []
-  if (row.user || row.user_parts?.length) blocks.push({ kind: 'user', time: started, text: row.user, parts: row.user_parts })
+  if (row.user || row.user_parts?.length) blocks.push({ kind: 'user', time: started, text: row.user, parts: row.user_parts,
+    ...(row.user_display && { display: row.user_display }) })
+  function steers(after: boolean) {
+    for (const steer of row.steers ?? []) {
+      if (!!steer.after_reply !== after) continue
+      blocks.push({ kind: 'user', time: steer.ts, text: steer.text, parts: steer.parts, display: steer.user_display })
+    }
+  }
+  steers(false)
   for (const notice of row.notices ?? []) {
     if (notice.startsWith('error: ')) blocks.push(turnError(finished, notice.slice(7)))
     else if (notice === 'writer_wait') blocks.push({ kind: 'notice', time: finished, text: waitingMessage, waitingForWriter: true })
@@ -100,6 +119,7 @@ function folded(row: SummaryRow): Turn {
       : row.reply_parts
     blocks.push({ kind: 'assistant', text: row.reply, parts, time: finished })
   }
+  steers(true)
   return { key: row.key, id: row.id, events: [], summary: row, blocks, started, finished, running: false }
 }
 
@@ -128,11 +148,12 @@ export function summaryTurns(history: SummaryHistory, live: Turn[], cursor: numb
 }
 
 export function detailBlocks(detail: StoredTurn): TurnBlock[] {
-  return (detail.blocks ?? []).map(({ kind, text, ts, tool, parts, error, error_kind }): TurnBlock => {
+  return (detail.blocks ?? []).map(({ kind, text, ts, tool, parts, error, error_kind, user_display }): TurnBlock => {
     if (kind === 'error') return turnError(ts, error || text || '', error_kind)
     if (kind === 'writer_wait') return { kind: 'notice', time: ts, text: waitingMessage, waitingForWriter: true }
     return {
       kind: kind === 'compact' || kind === 'watch' ? 'notice' : kind,
+      ...(user_display && { display: user_display }),
       time: ts, text: error || text, parts: parts ?? tool?.output_parts,
       tool: tool && { ...tool, callId: tool.call_id, oldText: tool.old_text, newText: tool.new_text, outputBytes: tool.output_bytes },
     }

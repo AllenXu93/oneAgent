@@ -31,7 +31,8 @@ function denied(error: unknown) {
   return error instanceof ApiError && [401, 403].includes(error.status)
 }
 
-export function TurnResultsEntry({ turnID, result, copyAction, stamp, canShare }: {
+export function TurnResultsEntry({ turnID, result, copyAction, stamp, canShare, shownImages }: {
+  shownImages?: ReadonlySet<string>
   turnID?: string
   result?: TurnResult
   copyAction?: React.ReactNode
@@ -61,9 +62,21 @@ export function TurnResultsEntry({ turnID, result, copyAction, stamp, canShare }
   const detail = hints || (resultPending(summary) ? '准备中…' : '')
   const showResults = !!(media && turnID && detail)
   const share = !!(media && turnID && canShare && /^[A-Za-z0-9_-]{16,80}$/.test(turnID))
+  // Older transcripts can have a published gallery without any message
+  // slots. Show it with the turn, never infer a message by name or order.
+  const gallery = shownImages && validTurnID(turnID)
+    ? images.filter(image => !shownImages.has(image.id))
+      .map(({ id, name, version }) => ({ id, name, version, turnID }))
+    : []
   const showActions = !!(copyAction || share || stamp)
   return (
     <>
+      {showResults && gallery.length > 0 && (
+        <View style={styles.pictures}>
+          {gallery.slice(0, 3).map(target =>
+            <InlinePicture key={target.id} target={target} status="ready" gallery={gallery} />)}
+        </View>
+      )}
       {showResults && (
         <Pressable
           accessibilityRole="button"

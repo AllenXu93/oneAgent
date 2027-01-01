@@ -65,7 +65,14 @@ export interface Usage {
 // "chat" is only what was said and "full" adds thinking and tool input/output.
 export type TranscriptView = 'default' | 'chat' | 'full'
 
+export interface PromptDisplay {
+  text: string
+  parts?: MessagePart[]
+  files?: string[]
+}
+
 export interface TranscriptEvent {
+  user_display?: PromptDisplay
   ts: string
   turn?: number
   turn_id?: string
@@ -295,6 +302,7 @@ export interface SendReceipt<T = SendResult> {
 }
 
 export interface NewSession {
+  interactive?: boolean
   machine: string
   engine: string
   cwd?: string
@@ -714,11 +722,12 @@ export const api = {
   },
 
   create(gateway: string, token: string, input: NewSession): Promise<{ result: RunResult }> {
+    const { interactive, ...body } = input
     return request<{ result: RunResult }>(
       gateway,
       token,
-      '/v1/sessions',
-      { method: 'POST', body: JSON.stringify(input) },
+      interactive ? '/v1/sessions/interactive' : '/v1/sessions',
+      { method: 'POST', body: JSON.stringify(body) },
       40_000,
     )
   },

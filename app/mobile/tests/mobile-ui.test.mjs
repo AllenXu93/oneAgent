@@ -583,7 +583,8 @@ test('a new conversation opens before the receipt and follows only its own remot
         return [hooks[slot], next => { hooks[slot] = next }]
       },
     },
-    'react-native': { ...web, Keyboard: { dismiss() {} } },
+    'react-native': { ...web, Switch: () => null, Keyboard: { dismiss() {} } },
+    '@/components/KeyboardInset': { KeyboardInset: () => null },
     '../../assets/icon.png': { uri: '/icon.png' },
     'expo-router': { useLocalSearchParams: () => ({ machine: 'demo' }), useFocusEffect(fn) { onFocus = fn }, router: { replace: target => routes.push(target) } },
     'react-native-safe-area-context': { useSafeAreaInsets: () => ({ top: 0, bottom: 0 }) },
@@ -998,4 +999,75 @@ test('assistant templates keep drafts local, then submit only the chosen role', 
   render()
   actions.get('创建')()
   assert.deepEqual(requests[3], { op: 'create', host_id:'host-mini', cwd:'/projects', text: '小助手', avatar: 17, id: 'create-1', profile: { file: 'agent.md', body: '仅关注发布' } })
+})
+
+test('only unresolved owned actions show choices and submit selected labels, not chat messages', () => {
+  const buttons = new Map()
+  const replies = []
+  const hooks = []
+  let cursor
+  const { AgentActions } = component('components/AgentActions.tsx', {
+    ...surfaces,
+    'react-native': {
+      ...web, ScrollView: 'div', Text: 'span', View: 'div',
+      Pressable: props => { buttons.set(props.children.props.children, props); return props.children },
+    },
+    react: {
+      useState(initial) {
+        const index = cursor++
+        if (!(index in hooks)) hooks[index] = typeof initial === 'function' ? initial() : initial
+        return [hooks[index], value => { hooks[index] = typeof value === 'function' ? value(hooks[index]) : value }]
+      },
+    },
+    '@/lib/haptics': { hapticSuccess: () => {} },
+    '@/lib/api': { api: { replyAction: async (...args) => replies.push(args) } },
+  })
+  const input = { id: 'ask', kind: 'input', questions: [{ id: 'q', question: '选择', multiSelect: true,
+    options: [{ label: 'A' }, { label: 'B' }] }] }
+  const ask = { type: 'notice', kind: 'agent_action', turn_id: 't', call_id: 'ask', input }
+  const permission = { ...ask, call_id: 'cmd', input: { id: 'cmd', kind: 'command', decisions: ['accept', 'decline'] } }
+  const render = (...events) => {
+    cursor = 0
+    buttons.clear()
+    return renderToStaticMarkup(createElement(AgentActions, { events, session: 's' }))
+  }
+  assert.equal(render({ ...ask, imported: true }), '')
+  assert.equal(render(ask, { ...ask, kind: 'agent_action_resolved' }), '')
+  assert.equal(render(ask, { type: 'user', turn_id: 'next' }), '')
+  assert.match(render(ask, permission), /可多选/)
+  assert.equal(buttons.get('提交回答').disabled, true)
+  buttons.get('A').onPress()
+  render(ask, permission)
+  buttons.get('B').onPress()
+  render(ask, permission)
+  assert.equal(buttons.get('提交回答').disabled, false)
+  buttons.get('提交回答').onPress()
+  buttons.get('拒绝').onPress()
+  assert.deepEqual(replies.map(args => args.slice(2)), [
+    ['s', 't', 'ask', { answers: { q: '' }, choices: { q: ['A', 'B'] } }],
+    ['s', 't', 'cmd', { decision: 'decline' }],
+  ])
+})
+
+test('selecting text freezes a single selectable message across streaming updates', () => {
+  let frozen, selected
+  const buttons = new Map()
+  const { MessageActions } = component('components/CopyText.tsx', {
+    ...surfaces,
+    react: { useState: () => [frozen, value => { frozen = value }] },
+    'expo-clipboard': {},
+    'react-native': {
+      ...web, Modal: 'div', View: 'div', ScrollView: 'div',
+      Text: props => { if (props.selectable) selected = props.children; return props.children },
+      Pressable: props => { if (!props.accessibilityLabel) buttons.set(props.children.props.children, props.onPress); return null },
+    },
+  })
+  const value = '第一段\n\n第二段'
+  const render = text => renderToStaticMarkup(createElement(MessageActions, { text, label: '复制回复' }))
+  render(value)
+  buttons.get('选择文本')()
+  render(value + '\n第三段')
+  assert.equal(selected, value)
+  buttons.get('完成')()
+  assert.equal(frozen, '')
 })
