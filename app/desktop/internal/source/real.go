@@ -395,6 +395,25 @@ func (s *Sessions) PromptSuggestion(ctx context.Context, key, turnID string) (st
 	return "", nil
 }
 
+func (s *Sessions) Schedules(ctx context.Context, p store.ScheduleRequest) (store.ScheduleReply, error) {
+	if client, ok := s.conversations.(interface {
+		Schedules(context.Context, store.ScheduleRequest) (store.ScheduleReply, error)
+	}); ok {
+		return client.Schedules(ctx, p)
+	}
+	return store.ScheduleReply{}, errors.New("请更新本机 daemon")
+}
+
+func (s *Sessions) QueueSnapshot(ctx context.Context, key string) (store.QueueSnapshot, error) {
+	if client, ok := s.conversations.(interface {
+		QueueSnapshot(context.Context, string) (store.QueueSnapshot, error)
+	}); ok {
+		return client.QueueSnapshot(ctx, key)
+	}
+	items, err := s.Queued(ctx, key)
+	return store.QueueSnapshot{Items: items}, err
+}
+
 func (s *Sessions) Queued(ctx context.Context, key string) ([]store.QueuedMessage, error) {
 	return s.conversations.Queued(ctx, key)
 }
@@ -649,25 +668,25 @@ func (s *Sessions) forgetArchived(key string) error {
 func (s *Sessions) SetPinned(_ context.Context, key string, pinned bool) error {
 	s.prefsMu.Lock()
 	defer s.prefsMu.Unlock()
-	return s.setFlag(&s.prefs.Pinned, "pinned", key, pinned)
-}
-
-// SetFollowed keeps a session in the 关注 view after it stops being recent.
-func (s *Sessions) SetFollowed(_ context.Context, key string, followed bool) error {
-	s.prefsMu.Lock()
-	defer s.prefsMu.Unlock()
-	return s.setFlag(&s.prefs.Followed, "followed", key, followed)
-}
-
-func (s *Sessions) setFlag(flags *map[string]store.SessionFlag, kind, key string, value bool) error {
-	flag := store.SessionFlag{Value: value, At: max(time.Now().UnixMilli(), (*flags)[key].At+1)}
-	if err := s.saveOne(kind, key, flag); err != nil {
+	// Commit both clocks together. Otherwise a legacy follow could pin a
+	// session again as soon as the next fleet snapshot arrives.
+	at := max(time.Now().UnixMilli(), s.prefs.Pinned[key].At+1, s.prefs.Followed[key].At+1)
+	pin := store.SessionFlag{Value: pinned, At: at}
+	cleared := store.SessionFlag{At: at}
+	var c changes
+	c.set("pinned", key, pin)
+	c.set("followed", key, cleared)
+	if err := s.save(c); err != nil {
 		return err
 	}
-	if *flags == nil {
-		*flags = map[string]store.SessionFlag{}
+	if s.prefs.Pinned == nil {
+		s.prefs.Pinned = map[string]store.SessionFlag{}
 	}
-	(*flags)[key] = flag
+	if s.prefs.Followed == nil {
+		s.prefs.Followed = map[string]store.SessionFlag{}
+	}
+	s.prefs.Pinned[key] = pin
+	s.prefs.Followed[key] = cleared
 	return nil
 }
 
@@ -714,8 +733,7 @@ func (s *Sessions) applyPrefs(view *model.Session) {
 	if title := s.prefs.Titles[view.Key]; title != "" && !view.SharedTitle {
 		view.Title = title
 	}
-	view.Pinned = s.prefs.Pinned[view.Key].Value
-	view.Followed = s.prefs.Followed[view.Key].Value
+	view.Pinned = s.prefs.Pinned[view.Key].Value || s.prefs.Followed[view.Key].Value
 	if s.prefs.Archived[view.Key] {
 		view.Archived = true
 	}

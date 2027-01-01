@@ -93,9 +93,9 @@ TLS 保护到连接终止点的传输，网关可以读取正文。会话级加�
 | `POST /v1/sessions/{ref}/turns/{turn}/actions/{action}` | 响应当前托管轮次的审批或问题 | control |
 | `POST /v1/sessions` | 新建会话（支持 `resume/fork/fork_at/name/workspace/worktree`） | control |
 | `GET /v1/machines/{machine}/runs/{request_id}?engine=…` | 查询新建会话的接收结果 | control |
-| `POST /v1/sessions/{ref}/messages` | 发送或排队 | control |
+| `POST /v1/sessions/{ref}/messages` | 默认尝试并入当前轮。`queue=true` 或当前引擎无法接收时排队。`request_id` 只用于识别重试和查询回执 | control |
 | `GET /v1/sessions/{ref}/messages/{request_id}` | 查询续聊的接收结果 | control |
-| `GET /v1/sessions/{ref}/queue` | 从归属机器读取当前排队顺序与可并入状态 | control |
+| `GET /v1/sessions/{ref}/queue` | 读取排队顺序与可并入状态。加 `?controls=1` 时新版执行机返回 `{items, approval, active_turn?}`，旧版仍返回数组 | control |
 | `POST /v1/sessions/{ref}/steer` | 并入正在运行的 turn | control |
 | `POST /v1/sessions/{ref}/remove` | 删除排队消息 | control |
 | `POST /v1/sessions/{ref}/cancel` | 取消当前轮 | control |
@@ -198,6 +198,17 @@ ca = "/path/to/gateway.pem"        # 可选：自签证书
   `managed_id` 时直接带上，避免列表行过期后操作落到别的会话。
 - 令牌只存在本机配置里；`[remote]` 不改变网关的鉴权模型，`control` 令牌仍然
   同时能读和写。
+
+### 会话回调与跳转
+
+桌面与网关通过 `engine.WatchNotice` 识别监听消息。实时消息保留原文并提供 `user_display.watch`。历史摘要的 `steers[].watch` 和详情的 `blocks[].watch` 携带目标会话、轮次、状态及多行错误，`after_reply` 保留回调与最终回复的先后关系。手机在正文里展示可点击的卡片。旧摘要只带 `watch: ` 提示时，手机对可见行补读详情。
+
+`GET /v1/sessions/{ref}/resolve` 需要读取权限，返回一个可访问的会话。查询参数二选一。
+
+- `watch` 只匹配来源机器上的托管会话 ID。手机可直接使用当前列表里唯一匹配的会话。
+- `link` 由 driver 解析原生会话链接。桌面和网关共用定位规则，优先完整引用，再优先来源机器。目标不可见或有歧义时返回 404，不执行链接中的命令。
+
+手机在服务确认撤回后把排队消息放回输入框，已有内容可切换回来。草稿和本机图片引用按登录隔离，使用 20 分钟内存缓存，不写入持久偏好。队列接口仅通过 `has_images` 标记附件，缺少本机图片时必须先提示再撤回。
 
 ### 消息搜索
 

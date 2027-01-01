@@ -12,6 +12,19 @@ var ErrScheduleNotFound = errors.New("schedule not found")
 
 const ScheduleGrace = 15 * time.Minute
 
+// ScheduleRequest and ScheduleReply carry a single operation over the desktop socket.
+// The gateway remains the sole owner of rules and dispatch history.
+type ScheduleRequest struct {
+	Action string    `json:"action"`
+	ID     string    `json:"id,omitempty"`
+	Rule   *Schedule `json:"rule,omitempty"`
+}
+type ScheduleReply struct {
+	Rules []Schedule    `json:"rules,omitempty"`
+	Rule  Schedule      `json:"rule,omitempty"`
+	Runs  []ScheduleRun `json:"runs,omitempty"`
+}
+
 type Schedule struct {
 	ID        string     `json:"id"`
 	Owner     string     `json:"-"`

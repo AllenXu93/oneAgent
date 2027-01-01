@@ -289,6 +289,31 @@ func (d *daemon) serveConversations(ctx context.Context, service *Conversations,
 		}
 		writeFleet(w, suggestion, nil)
 	})
+	serveFleet("POST /fleet/schedules", func(ctx context.Context, r *http.Request, w http.ResponseWriter) {
+		var p store.ScheduleRequest
+		if !decodeRequest(w, r, &p) {
+			return
+		}
+		client, ok := fleetService.remoteClient().(interface {
+			Schedules(context.Context, store.ScheduleRequest) (store.ScheduleReply, error)
+		})
+		if !ok {
+			writeFleet(w, nil, fleetService.remoteUnavailable("访问定时任务"))
+			return
+		}
+		out, err := client.Schedules(ctx, p)
+		writeFleet(w, out, err)
+	})
+	serveFleet("POST /fleet/queue-snapshot", func(ctx context.Context, r *http.Request, w http.ResponseWriter) {
+		var p struct {
+			Key string `json:"key"`
+		}
+		if !decodeRequest(w, r, &p) {
+			return
+		}
+		out, err := fleetService.QueueSnapshot(ctx, p.Key)
+		writeFleet(w, out, err)
+	})
 	serveFleet("POST /fleet/queue", func(ctx context.Context, r *http.Request, w http.ResponseWriter) {
 		var p struct {
 			Key string `json:"key"`

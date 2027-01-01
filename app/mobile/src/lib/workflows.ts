@@ -77,6 +77,21 @@ export interface PullReview {
   body?: string
 }
 
+export function scheduleStatus(rule: ScheduleRule) {
+  return rule.paused ? '已暂停' : rule.next_at ? '待运行' : '已结束'
+}
+
+export function scheduleStart(tomorrow = false, now = new Date()) {
+  const date = new Date(now)
+  if (tomorrow) {
+    date.setDate(date.getDate() + 1)
+    date.setHours(9, 0)
+  } else date.setTime(date.getTime() + 3600000)
+  const pad = (value: number) => String(value).padStart(2, '0')
+  return [date.getFullYear(), pad(date.getMonth() + 1), pad(date.getDate())].join('-') +
+    ' ' + pad(date.getHours()) + ':' + pad(date.getMinutes())
+}
+
 export function localScheduleTime(value: string) {
   const match = /^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})$/.exec(value.trim())
   if (!match) return undefined

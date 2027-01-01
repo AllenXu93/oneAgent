@@ -1,8 +1,8 @@
-import { memo, useMemo, type ReactNode } from 'react'
-import { Alert, Linking, StyleSheet, Text, View, type TextStyle, type ViewStyle } from 'react-native'
+import { isValidElement, memo, useContext, useMemo, type ReactNode } from 'react'
+import { Alert, Linking, ScrollView, StyleSheet, Text, View, type TextStyle, type ViewStyle } from 'react-native'
 import { Renderer, useMarkdown, type MarkedStyles } from 'react-native-marked'
 
-import { useFileLinks } from '@/lib/fileLinkContext'
+import { SessionLinkContext, useFileLinks } from '@/lib/fileLinkContext'
 import { externalWebLink, fileTargetAtLine } from '@/lib/fileLinks'
 import { mono, useTheme } from '@/lib/theme'
 import { CopyText } from './CopyText'
@@ -11,9 +11,27 @@ import { CopyText } from './CopyText'
 // file preview; otherwise the renderer opens it the way every other link is.
 type LinkHandler = (href: string) => boolean
 
+// Only compact plain labels. Keep mixed inline content at the normal width.
+function shortLabel(cell: ReactNode[]) {
+  if (cell.length !== 1) return false
+  const node = cell[0]
+  const text = isValidElement<{ children?: ReactNode }>(node) ? node.props.children : node
+  return typeof text === 'string' && text.length <= 4
+}
+
 class MessageRenderer extends Renderer {
   constructor(private readonly codeBackground: string, private readonly onPress: LinkHandler) {
     super()
+  }
+
+  // Marked calls text() for plain runs only, keeping literal code untouched.
+  override text(text: string | ReactNode[], styles?: TextStyle): ReactNode {
+    if (typeof text !== 'string' || !text.includes('://')) return super.text(text, styles)
+    const parts = text.split(/(\b(?!https?:)[a-z][a-z0-9+.-]*:\/\/(?:threads?|sessions?|conversations?)[/?][a-z0-9_.~:/%?&=+#-]*[a-z0-9_~%=-])/gi)
+    if (parts.length === 1) return super.text(text, styles)
+    return super.text(parts.map((part, i) => i % 2
+      ? this.link(part, part, { ...styles, textDecorationLine: 'underline' })
+      : part), styles)
   }
 
   override image(_uri: string, alt?: string) {
@@ -22,14 +40,46 @@ class MessageRenderer extends Renderer {
     return <Text key={this.getKey()}>{alt ? `［图片：${alt}］` : '［图片不可用］'}</Text>
   }
 
-  override code(text: string, language?: string, containerStyle?: ViewStyle, textStyle?: TextStyle) {
+  override code(text: string, _language?: string, containerStyle?: ViewStyle, textStyle?: TextStyle) {
     return (
       <View key={this.getKey()} style={[layout.code, { backgroundColor: this.codeBackground }]}>
         <View style={layout.codeActions}>
           <CopyText text={text} label="复制代码" />
         </View>
-        {super.code(text, language, containerStyle, textStyle)}
+        <ScrollView horizontal style={layout.horizontal} contentContainerStyle={[containerStyle, layout.horizontalContent]}>
+          <View><Text selectable style={textStyle}>{text}</Text></View>
+        </ScrollView>
       </View>
+    )
+  }
+
+  override table(header: ReactNode[][], rows: ReactNode[][][], tableStyle?: ViewStyle, rowStyle?: ViewStyle, cellStyle?: ViewStyle) {
+    // The default renderer sizes cells against the screen, even in a narrow
+    // bubble. Share column sizes across rows and wrap within the bubble first.
+    const allRows = [header, ...rows]
+    const wide = header.length > 2
+    const columns = header.map((_, i) => {
+      const weight = allRows.every(row => shortLabel(row[i])) ? 1 : 2
+      return wide ? { width: 88 * weight } : { flexBasis: 88 * weight, flexGrow: weight, flexShrink: 1 }
+    })
+    const table = (
+      <View key={this.getKey()} style={tableStyle}>
+        {allRows.map((row, r) => (
+          <View key={r} style={[rowStyle, r > 0 && layout.rowDivider]}>
+            {row.map((cell, i) => (
+              <View key={i} style={[cellStyle, columns[i], i > 0 && layout.cellDivider]}>
+                <Text selectable style={r === 0 && layout.header}>{cell}</Text>
+              </View>
+            ))}
+          </View>
+        ))}
+      </View>
+    )
+    if (!wide) return table
+    return (
+      <ScrollView key={this.getKey()} horizontal style={layout.horizontal} contentContainerStyle={layout.horizontalContent}>
+        {table}
+      </ScrollView>
     )
   }
 
@@ -71,6 +121,7 @@ class MessageRenderer extends Renderer {
 function MarkdownViewBase({ value }: { value: string }) {
   const { c, scheme, display: { size } } = useTheme()
   const fileLinks = useFileLinks()
+  const openSession = useContext(SessionLinkContext)
 
   const styles = useMemo<MarkedStyles>(
     () => ({
@@ -107,7 +158,7 @@ function MarkdownViewBase({ value }: { value: string }) {
       hr: { backgroundColor: c.border, height: 1, marginVertical: 10 },
       table: { borderColor: c.border, borderWidth: 1, borderRadius: 6, marginVertical: 6 },
       tableRow: { borderColor: c.border },
-      tableCell: { padding: 6 },
+      tableCell: { padding: 6, borderColor: c.border },
     }),
     [c, size],
   )
@@ -119,13 +170,17 @@ function MarkdownViewBase({ value }: { value: string }) {
   // each parse so appending a token keeps preceding native views mounted.
   const parsed = useMemo(() => ({
     value, renderer: new MessageRenderer(c.bubble, href => {
-      if (!fileLinks) return false
+      if (openSession && /^(?!https?:)[a-z][a-z0-9+.-]*:\/\/(?:threads?|sessions?|conversations?)[/?]/i.test(href)) {
+        openSession(href)
+        return true
+      }
+      if (!fileLinks?.cwd) return false
       const target = fileTargetAtLine(href, fileLinks.cwd)
       if (!target) return false
       fileLinks.open(target)
       return true
     }),
-  }), [c.bubble, fileLinks, value])
+  }), [c.bubble, fileLinks, openSession, value])
 
   const elements = useMarkdown(parsed.value, { colorScheme: scheme, theme, styles, renderer: parsed.renderer })
 
@@ -135,6 +190,11 @@ function MarkdownViewBase({ value }: { value: string }) {
 export const MarkdownView = memo(MarkdownViewBase)
 
 const layout = StyleSheet.create({
+  horizontal: { flexGrow: 0, flexShrink: 0, maxWidth: '100%' },
+  horizontalContent: { alignItems: 'flex-start' },
+  rowDivider: { borderTopWidth: StyleSheet.hairlineWidth },
+  cellDivider: { borderLeftWidth: StyleSheet.hairlineWidth },
+  header: { fontWeight: '600' },
   code: { borderRadius: 10, marginVertical: 8, overflow: 'hidden' },
   codeActions: { alignItems: 'flex-end', paddingHorizontal: 4 },
 })

@@ -126,14 +126,7 @@ type Block struct {
 	Watch *Watch `json:"watch,omitempty"`
 }
 
-// Watch is a session notification: which session and turn finished, how, and
-// the error that stopped it when there was one.
-type Watch struct {
-	Session string `json:"session"`
-	Turn    string `json:"turn,omitempty"`
-	Status  string `json:"status"`
-	Error   string `json:"error,omitempty"`
-}
+type Watch = engine.Watch
 
 // Tool is a tool call and, once it lands, its result.
 type Tool struct {

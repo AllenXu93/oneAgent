@@ -119,11 +119,11 @@ func sendCommand(opts *options) *cobra.Command {
 }
 
 func setCommand(opts *options) *cobra.Command {
-	var name, model, effort string
+	var name, model, effort, approval string
 	var labelFlags, unlabelFlags []string
 	cmd := &cobra.Command{
 		Use:   "set S",
-		Short: "change the name, model, effort or labels for the next turn",
+		Short: "change the name, model, effort, approval mode or labels for the next turn",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			labels, err := parseLabels(labelFlags)
@@ -151,7 +151,7 @@ func setCommand(opts *options) *cobra.Command {
 				return err
 			}
 			changed, err := manager.Set(cmd.Context(), session.SetParams{
-				ID: id, Name: name, Model: model, Effort: effort, Labels: labels,
+				ID: id, Name: name, Approval: approval, Model: model, Effort: effort, Labels: labels,
 			})
 			if err != nil {
 				return err
@@ -160,6 +160,7 @@ func setCommand(opts *options) *cobra.Command {
 		},
 	}
 	flags := cmd.Flags()
+	flags.StringVar(&approval, "approval", "", "idle local session: default (preserve native on resume), interactive, no-tools or bypass (unsafe)")
 	flags.StringVar(&name, "name", "", "new name for the session")
 	flags.StringVar(&model, "model", "", "model for the next turn")
 	flags.StringVar(&effort, "effort", "", "effort for the next turn: "+strings.Join(engine.Efforts, "|"))

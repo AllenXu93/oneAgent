@@ -36,10 +36,27 @@ export function legacyFollows(sessions: Session[], followed: ReadonlySet<string>
   for (const row of sessions) {
     const key = refOf(row)
     if (!followed.has(key)) continue
-    if (row.follow) remaining.delete(key)
-    else changes[key] = { follow: { value: true, at: 1 } }
+    if (row.follow || row.pin) remaining.delete(key)
+    else changes[key] = { pin: { value: true, at: 1 } }
   }
   return { remaining, changes }
+}
+
+// Merge live and search versions before folding old follow flags into pins.
+export function withPins(rows: Session[], legacy: ReadonlySet<string>): Session[] {
+  return rows.map(row => {
+    if (row.pin?.value) return row
+    const followed = row.follow?.value ?? (!row.pin && legacy.has(refOf(row)))
+    if (!followed) return row
+    return { ...row, pin: { value: true, at: Math.max(row.pin?.at ?? 0, row.follow?.at ?? 1) } }
+  })
+}
+
+// Clear the legacy flag in the same request so a delayed follow update
+// cannot bring back an unpinned session.
+export function togglePinFlags(row: Session): SessionFlags {
+  const at = Math.max(Date.now(), (row.pin?.at ?? 0) + 1, (row.follow?.at ?? 0) + 1)
+  return { pin: { value: !(row.pin?.value || row.follow?.value), at }, follow: { value: false, at } }
 }
 
 /** Session activity and a flag edit advance independent server clocks. */

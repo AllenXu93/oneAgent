@@ -16,6 +16,9 @@ import (
 // Sync the owning CLI first. A driver without a reversible archive operation
 // keeps the existing oneAgent-only behavior. Never substitute deletion.
 func archiveNative(ctx context.Context, s Session, env []string, archived bool) error {
+	return archiveAt(ctx, s, env, archived, "")
+}
+func archiveAt(ctx context.Context, s Session, env []string, archived bool, root string) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -36,7 +39,7 @@ func archiveNative(ctx context.Context, s Session, env []string, archived bool) 
 	if strings.EqualFold(s.NativeID, s.ForkedFrom) {
 		return errors.New("不能把分叉来源作为归档目标")
 	}
-	target := engine.ArchiveTarget{NativeID: s.NativeID, Bin: s.Binary, Env: engine.MergeEnv(env, s.Env)}
+	target := engine.ArchiveTarget{Root: root, NativeID: s.NativeID, Bin: s.Binary, Env: engine.MergeEnv(env, s.Env)}
 	return a.SetArchived(ctx, target, archived)
 }
 
@@ -52,7 +55,22 @@ func (m *Manager) Archive(ctx context.Context, id string, archived bool) (Sessio
 func (m *Manager) archiveManaged(ctx context.Context, s Session, archived bool) (Session, error) {
 	// Do not hold the metadata lock across an external CLI call. Repeating the
 	// same setting also repairs an older oneAgent-only archive.
-	if err := archiveNative(ctx, s, m.workerEnv(s), archived); err != nil {
+	if s.NativeID != "" {
+		lock, err := m.AcquireTerminal(s.Engine, s.NativeID)
+		if err != nil {
+			return Session{}, err
+		}
+		defer lock.Close()
+		current, err := readSession(m.root, s.ID)
+		if err != nil {
+			return Session{}, err
+		}
+		if current.NativeID != s.NativeID || current.Engine != s.Engine {
+			return Session{}, errors.New("归档目标已变化，请刷新后重试")
+		}
+		s = current
+	}
+	if err := archiveAt(ctx, s, m.workerEnv(s), archived, m.opts.Config.SessionRoot(s.Engine, "")); err != nil {
 		return Session{}, err
 	}
 	return writeMetadata(m.root, s.ID, func(current *Session) (bool, error) {
@@ -102,8 +120,15 @@ func (m *Manager) ArchiveLocal(ctx context.Context, db *local.Store, managedID s
 		if _, err = m.archiveManaged(ctx, s, archived); err != nil {
 			return Session{}, err
 		}
-	} else if err = archiveNative(ctx, Session{Engine: key.Engine, NativeID: key.NativeID, Status: row.Status}, m.sessionEnv(), archived); err != nil {
-		return Session{}, err
+	} else {
+		lock, err := m.AcquireTerminal(key.Engine, key.NativeID)
+		if err != nil {
+			return Session{}, err
+		}
+		defer lock.Close()
+		if err = archiveAt(ctx, Session{Engine: key.Engine, NativeID: key.NativeID, Status: row.Status}, m.sessionEnv(), archived, m.opts.Config.SessionRoot(key.Engine, "")); err != nil {
+			return Session{}, err
+		}
 	}
 	return Session{}, db.SetArchived(ctx, key, archived)
 }

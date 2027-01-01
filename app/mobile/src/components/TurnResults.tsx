@@ -306,8 +306,8 @@ function TurnResultsScreen({ connection, turnID, summary, pushed, initialPage, o
         </View>
       )}
       {active.kind === 'patch' && <ChangedPatch key={JSON.stringify([scope, key, turnID, active.version, active.file.id])} connection={connection} turnID={turnID} version={active.version}
-        query={query} file={active.file} />}
-      {active.kind === 'artifact' && <ArtifactPreview key={active.file.id} connection={connection} file={active.file} query={query} />}
+        query={query} file={active.file} onBack={back} />}
+      {active.kind === 'artifact' && <ArtifactPreview key={active.file.id} connection={connection} file={active.file} query={query} onBack={back} />}
     </PreviewModal>
   )
 }
@@ -484,7 +484,8 @@ function fileStatus(status: string): string {
   }
 }
 
-function ChangedPatch({ connection, turnID, version, query, file }: {
+function ChangedPatch({ connection, turnID, version, query, file, onBack }: {
+  onBack: () => void
   connection: ResultConnection
   turnID: string
   version: string
@@ -536,6 +537,7 @@ function ChangedPatch({ connection, turnID, version, query, file }: {
         <ZoomableImage
           uri={load.image}
           fileName={file.path}
+          onSwipeDown={onBack}
           resetKey={id}
           darkSurface={false}
           keyboardEnabled
@@ -571,7 +573,8 @@ function ChangedPatch({ connection, turnID, version, query, file }: {
   )
 }
 
-function ArtifactPreview({ connection, file, query }: {
+function ArtifactPreview({ connection, file, query, onBack }: {
+  onBack: () => void
   connection: ResultConnection
   file: ResultAsset
   query: ReadTurnResult
@@ -638,6 +641,7 @@ function ArtifactPreview({ connection, file, query }: {
           <ZoomableImage
             uri={`data:${mime};base64,${value.data}`}
             fileName={file.name}
+            onSwipeDown={onBack}
             resetKey={file.id}
             darkSurface={false}
             showControls

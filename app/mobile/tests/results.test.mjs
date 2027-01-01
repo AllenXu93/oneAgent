@@ -2506,7 +2506,7 @@ async function resultMediaHarness() {
   const iconMod = moduleURL(`export const ImageOff = 'ImageOff'`)
   const themeMod = moduleURL(`export const useTheme = () => ({ c: { bubble: '#fff', border: '#ddd', muted: '#666' } })`)
   const mdMod = moduleURL(`export const MarkdownView = 'MarkdownView'`)
-  const safeThumbMod = moduleURL(`export const SafeThumbnail = 'SafeThumbnail'`)
+  const safeThumbMod = moduleURL(`export const SafeThumbnail = 'SafeThumbnail'; export const messageThumbnailSize = { width: 148, height: 98 }`)
   const cacheMod = moduleURL(`
     export const purgeResults = () => {}
     export const readResult = async () => ({ images: [{ id: 'img_unversioned_message', version: 'v2' }] })

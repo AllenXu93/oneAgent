@@ -628,41 +628,41 @@ func TestSidebarRegressionHoverMoreMenuSurvivesPointerIntoMenu(t *testing.T) {
 	slot := hoverSidebarAction(t, w, title, "更多操作")
 	w.ClickAt(slot.X+slot.W/2, slot.Y+slot.H/2)
 	w.Frame()
-	if menu := w.Menu(); !slices.Contains(menu, "关注") || !slices.Contains(menu, "重命名…") {
+	if menu := w.Menu(); !slices.Contains(menu, "置顶") || !slices.Contains(menu, "重命名…") {
 		t.Fatalf("hover ··· menu = %v", menu)
 	}
 	if app.selected != before {
 		t.Fatalf("opening row menu changed selection to %q", app.selected)
 	}
-	item, ok := w.Find("关注")
+	item, ok := w.Find("置顶")
 	if !ok || item.W <= 0 || item.H <= 0 {
-		t.Fatalf("menu item 关注 not drawn: %v", w.Texts())
+		t.Fatalf("menu item 置顶 not drawn: %v", w.Texts())
 	}
 	// Move the real pointer off the row and into the menu item.
 	w.Move(item.X+item.W/2, item.Y+item.H/2)
 	w.Frame()
-	if menu := w.Menu(); !slices.Contains(menu, "关注") {
+	if menu := w.Menu(); !slices.Contains(menu, "置顶") {
 		t.Fatalf("moving pointer into the menu closed or changed it: %v", menu)
 	}
-	item, ok = w.Find("关注")
+	item, ok = w.Find("置顶")
 	if !ok || item.W <= 0 || item.H <= 0 {
-		t.Fatalf("menu item 关注 disappeared after pointer move: %v", w.Texts())
+		t.Fatalf("menu item 置顶 disappeared after pointer move: %v", w.Texts())
 	}
 	w.ClickAt(item.X+item.W/2, item.Y+item.H/2)
 	w.Frame()
-	if menu := w.Menu(); slices.Contains(menu, "关注") {
-		t.Fatalf("clicking 关注 left the menu open: %v", menu)
+	if menu := w.Menu(); slices.Contains(menu, "置顶") {
+		t.Fatalf("clicking 置顶 left the menu open: %v", menu)
 	}
 	deadline := time.Now().Add(time.Second)
 	for {
 		src.mu.Lock()
-		followed := slices.Clone(src.followed)
+		pinned := slices.Clone(src.pinned)
 		src.mu.Unlock()
-		if slices.Contains(followed, key) {
+		if slices.Contains(pinned, key) {
 			break
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("clicking 关注 in the moved-to menu did not run the action: followed=%v", followed)
+			t.Fatalf("clicking 置顶 in the moved-to menu did not run the action: pinned=%v", pinned)
 		}
 		w.Advance(25 * time.Millisecond)
 		w.Frame()

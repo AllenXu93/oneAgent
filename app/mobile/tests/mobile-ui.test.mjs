@@ -69,6 +69,83 @@ const surfaces = {
   '@/lib/theme': { ...theme, useTheme: () => ({ c: theme.paletteFor('light'), scheme: 'light', display: theme.defaults }) },
 }
 
+test('outgoing messages reserve thumbnail space without inheriting the composer scroll strip', () => {
+  const strips = [], previews = [], photos = []
+  const native = {
+    ...web,
+    ScrollView: ({ style, children }) => { strips.push(web.StyleSheet.flatten(style)); return children },
+    Pressable: ({ style, children, accessibilityLabel }) => {
+      if (accessibilityLabel.startsWith('预览')) previews.push(web.StyleSheet.flatten(style))
+      return children
+    },
+    Image: props => { photos.push(props); return null },
+  }
+  const thumbnails = component('components/SafeThumbnail.tsx', { 'react-native': native, '@/lib/imageZoom': {} })
+  const drafts = component('components/DraftImages.tsx', {
+    ...surfaces, 'react-native': native, '@/lib/api': {}, '@/lib/imageDrafts': {}, '@/lib/results': {},
+    './ImageLightbox': {}, './SafeThumbnail': thumbnails,
+  })
+  const { EchoRow } = component('components/TurnView.tsx', {
+    ...surfaces, 'react-native': native, '@/lib/conversationPaging': {}, '@/lib/polling': {},
+    '@/lib/summary': {}, '@/lib/format': { clock: () => '12:00' }, '@/lib/turns': {},
+    '@/lib/fileLinkContext': {}, '@/lib/fileLinks': {}, '@/lib/promptDisplay': {},
+    './CopyText': {}, './ResultMedia': {}, './TurnResults': {}, './DraftImages': drafts,
+    './MarkdownView': { MarkdownView: ({ value }) => 'markdown:' + value },
+  })
+  const images = [{ uri: 'file:///screen.png', width: 942, height: 2048 }, { uri: 'file:///second.png' }]
+  const html = renderToStaticMarkup(createElement(EchoRow, { text: '**截图**', images, state: '发送中', pending: true }))
+  assert.match(html, /markdown:\*\*截图\*\*/)
+  assert.equal(strips.length, 0)
+  assert.deepEqual(previews, [{ width: 148, height: 98 }, { width: 148, height: 98 }])
+  assert.deepEqual(photos.map(p => p.source.uri), images.map(p => p.uri))
+  assert.ok(photos.every(p => p.resizeMode === 'contain'))
+  renderToStaticMarkup(createElement(drafts.DraftImages, { images, onRemove: () => {} }))
+  assert.equal(strips.length, 1)
+  assert.equal(strips[0].flexGrow, 0)
+  assert.equal(strips[0].height, 62)
+  assert.deepEqual(previews.at(-1), { width: 58, height: 58 })
+})
+
+test('Markdown wraps two columns in the bubble and limits scrolling to wide tables and code', () => {
+  const scrolls = [], cells = []
+  const native = {
+    ...web,
+    View: ({ style, children }) => {
+      const flat = web.StyleSheet.flatten(style)
+      if (flat?.flexBasis) cells.push(flat)
+      return children
+    },
+    ScrollView: props => { scrolls.push(props); return props.children },
+  }
+  const { MarkdownView } = component('components/MarkdownView.tsx', {
+    ...surfaces, 'react-native': native, '@/lib/fileLinkContext': { useFileLinks: () => null, SessionLinkContext: require('react').createContext(null) },
+    '@/lib/fileLinks': {}, './CopyText': { CopyText: () => null },
+    'react-native-marked': {
+      Renderer: class { getKey() { return 'block' } },
+      useMarkdown(value, { renderer, styles }) {
+        if (value === 'code') return renderer.code('echo hello', 'sh', styles.code, styles.codeText)
+        const row = values => values.map(text => [createElement(web.Text, { key: text }, text)])
+        const extra = value === 'wide' ? ['备注'] : []
+        return [renderer.table(row(['级别', '内容', ...extra]), [row(['P2', '会自动换行的长描述', ...extra])],
+          styles.table, styles.tableRow, styles.tableCell), createElement(web.Text, { key: 'after' }, '后续正文')]
+      },
+    },
+  })
+  const render = value => renderToStaticMarkup(createElement(MarkdownView, { value }))
+  assert.match(render('narrow'), /P2.*长描述.*后续正文/)
+  assert.equal(scrolls.length, 0)
+  assert.deepEqual(cells.map(style => style.flexGrow), [1, 2, 1, 2])
+  assert.ok(cells.every(style => style.flexShrink === 1))
+  assert.match(render('wide'), /备注/)
+  assert.match(render('code'), /echo hello/)
+  assert.equal(scrolls.length, 2)
+  for (const scroll of scrolls) {
+    assert.equal(scroll.horizontal, true)
+    assert.equal(web.StyleSheet.flatten(scroll.style).flexGrow, 0)
+    assert.equal(web.StyleSheet.flatten(scroll.contentContainerStyle).alignItems, 'flex-start')
+  }
+})
+
 test('search results retain active filters and do not offer an inactive workspace switch', () => {
   const { ListTabs, ListToolbar } = component('components/SessionNavigation.tsx', surfaces)
   const { SessionListHeader } = component('components/SessionListHeader.tsx', {
@@ -93,12 +170,9 @@ test('search results retain active filters and do not offer an inactive workspac
   assert.match(bar, /全部机器/)
   assert.match(bar, /新建会话/)
   assert.doesNotMatch(bar, /工作空间|看板/)
-  let sheet
-  const { ListTabs: MoreTabs } = component('components/SessionNavigation.tsx', {
-    ...surfaces, '@/components/Sheet': { ...surfaces['@/components/Sheet'], Sheet: ({ children }) => { sheet = children; return null } },
-  })
-  renderToStaticMarkup(createElement(MoreTabs, { mode: 'assistant', unread: 0, bottom: 0 }))
-  assert.match(renderToStaticMarkup(sheet), /看板.*设置/)
+  const { MoreActions } = component('components/SessionNavigation.tsx', surfaces)
+  const actions = renderToStaticMarkup(createElement(MoreActions, { bottom: 0 }))
+  assert.match(actions, /看板.*设置/)
   assert.doesNotMatch(normal, /新建会话|工作空间|看板/)
   assert.match(normal, /待回答，2 条会话/)
   assert.match(normal, /运行中，4 条会话/)
@@ -108,6 +182,8 @@ test('search results retain active filters and do not offer an inactive workspac
   assert.match(search, /匹配 2 条会话/)
   assert.match(search, /清除条件/)
   assert.match(search, /未读 1/)
+  assert.match(search, />置顶</)
+  assert.doesNotMatch(search, /关注/)
   assert.doesNotMatch(search, /工作空间/)
 })
 
@@ -230,6 +306,32 @@ test('session rows show the engine icon once and replace the model with the proj
   }
 })
 
+test('status and time share a trailing column outside the child disclosure', () => {
+  const { SessionRow } = component('components/SessionRow.tsx', {
+    ...surfaces, '@/lib/format': component('lib/format.ts', {}),
+    './StatusDot': { StatusDot: () => 'STATUS' },
+    'lucide-react-native': { ...icons, Pin: () => 'PIN', ChevronRight: () => 'EXPAND' },
+    'react-native': {
+      ...web,
+      Pressable: ({ children, style, accessibilityState }) => {
+        const flat = web.StyleSheet.flatten(style)
+        const tag = accessibilityState ? 'button' : flat.alignItems === 'flex-end' ? 'aside' : 'main'
+        return createElement(tag, null, children)
+      },
+    },
+  })
+  for (const childCount of [0, 3]) {
+    const html = renderToStaticMarkup(createElement(SessionRow, {
+      session: { title: 'title', machine: 'mac', status: 'failed', updated_at: new Date().toISOString(), pin: { value: true } },
+      childCount, onToggle: () => {},
+    }))
+    assert.match(html, /<main>.*title.*PIN.*mac.*<\/main>/)
+    assert.match(html, /<aside>.*STATUS.*刚刚.*<\/aside>/)
+    assert.equal(html.includes('EXPAND'), !!childCount)
+    assert.equal(html.match(/刚刚/g)?.length, 1)
+  }
+})
+
 test('running rows have a spinner, other alerts have dots and status names remain accessible', () => {
   const tones = []
   const { SessionRow } = component('components/SessionRow.tsx', {
@@ -275,8 +377,8 @@ test('a nested session exposes unread, pin, response and machine states to the s
     './StatusDot': component('components/StatusDot.tsx', surfaces),
   })
   const row = renderToStaticMarkup(createElement(SessionRow, {
-    rowKey: 'session:example', unread: true, childCount: 3, followed: true,
-    onFollow: () => {}, onToggle: () => {}, onPress: () => {}, onReveal: () => {},
+    rowKey: 'session:example', unread: true, childCount: 3,
+    onToggle: () => {}, onPress: () => {}, onReveal: () => {},
     session: {
       status: 'incomplete', incomplete_reason: 'input_required', pin: { value: true },
       native_id: 'child', parent_thread_id: 'parent', machine: 'demo', title: 'answer', engine: 'codex',
@@ -285,7 +387,7 @@ test('a nested session exposes unread, pin, response and machine states to the s
   assert.match(row, /打开子 Agent answer，待回答，已置顶，未读，demo，codex/)
   assert.doesNotMatch(row, />待回答</)
   assert.match(row, /展开 answer 的子 Agent，3 个/)
-  assert.match(row, /取消关注 answer/)
+  assert.doesNotMatch(row, /关注/)
 })
 
 test('cold launch covers credential restore and only waits for an empty, healthy home feed', () => {
@@ -733,7 +835,38 @@ test('new drafts have direct generation controls while replies keep queue space'
   actions.get('生成设置，model-a，思考等级 高，Fast 已开启')()
   assert.equal(selected.at(-1), 'settings')
   assert.ok(actions.has('排队发送'))
+  assert.ok(actions.has('插话'))
+  render({ session: 'existing', canQueue: true, queueOnly: true, onStop: () => selected.push('stop') })
+  assert.ok(actions.has('排队发送'))
+  assert.ok(!actions.has('插话'))
+  actions.get('停止本轮')()
+  assert.equal(selected.at(-1), 'stop')
   assert.ok(!actions.has('思考等级，高'))
+})
+
+test('live image drafts steer on capable drivers and queue otherwise without losing the image', () => {
+  const drafts = component('lib/composerDrafts.ts', {})
+  const connection = () => true
+  const images = [{ uri: 'file:///draft.png' }]
+  const sent = []
+  const { Composer } = component('components/Composer.tsx', {
+    ...surfaces,
+    'react-native': { ...web, Pressable: props => {
+      if (props.accessibilityState?.busy === false && !props.disabled &&
+          ['插话', '排队发送'].includes(props.accessibilityLabel)) props.onPress()
+      return null
+    } },
+    '@/lib/composerDrafts': drafts,
+    './DraftImages': { AddImages: () => null, DraftImages: () => null },
+  })
+  for (const canSteerImages of [true, false]) {
+    drafts.saveComposerDraft(connection, 's', { text: '', images })
+    renderToStaticMarkup(createElement(Composer, {
+      connection, session: 's', canQueue: true, canSteerImages, sending: false,
+      onSend: (text, queue, attachments) => { sent.push({ queue, attachments }); return Promise.resolve(true) },
+    }))
+  }
+  assert.deepEqual(sent, [{ queue: false, attachments: images }, { queue: true, attachments: images }])
 })
 
 test('new chat speed selection preserves CLI inheritance as a distinct option', () => {
@@ -790,12 +923,13 @@ test('board filters expose selected workspace and time and open their own menus'
   })
   const opened = []
   const html = renderToStaticMarkup(createElement(BoardFilters, {
-    workspace: 'App', time: '近 1 周', open: id => opened.push(id),
+    workspace: 'App', time: '近 1 周', open: id => opened.push(id), columns: true, toggle: () => opened.push('list'),
   }))
   assert.match(html, /筛选工作空间，App/)
   assert.match(html, /筛选更新时间，近 1 周/)
   controls.forEach(button => button.onPress())
-  assert.deepEqual(opened, ['workspace', 'time'])
+  assert.match(html, /切换为列表/)
+  assert.deepEqual(opened, ['workspace', 'time', 'list'])
   const initial = renderToStaticMarkup(createElement(BoardFilters))
   assert.match(initial, /全部工作空间/)
   assert.match(initial, /不限时间/)
@@ -888,6 +1022,110 @@ test('a terminal replaces the sheet contents in the same modal and back still cl
   assert.equal(modal.onRequestClose, close)
 })
 
+// Drive the same responder used by the native full-screen image layer.
+function imageViewer(os, embedded = false, reduceMotion = false) {
+  let responder, layout, zoomIn
+  const log = []
+  const box = props => {
+    if (props.onLayout) layout = props.onLayout
+    if (props.accessibilityLabel === '放大') zoomIn = props.onPress
+    return props.children
+  }
+  const native = {
+    ...web, Platform: { OS: os }, View: box, Pressable: box, Modal: box,
+    PanResponder: { create: config => { responder = config; return { panHandlers: {} } } },
+    Animated: {
+      View: box,
+      Value: class {
+        setValue(y) { log.push(y) }
+        interpolate() { return 1 }
+      },
+      spring: (_, { toValue }) => ({ start: () => log.push('spring:' + toValue) }),
+    },
+  }
+  const mocks = {
+    ...surfaces, 'react-native': native, '@/lib/theme': { useTheme: () => ({ reduceMotion }) },
+    '@/lib/imageZoom': component('lib/imageZoom.ts', {}),
+    'react-native-safe-area-context': { useSafeAreaInsets: () => ({ top: 0, bottom: 0 }) },
+  }
+  const { ImageLightbox } = component('components/ImageLightbox.tsx', {
+    ...mocks, './ZoomableImage': component('components/ZoomableImage.tsx', mocks),
+  })
+  renderToStaticMarkup(createElement(ImageLightbox, {
+    title: 'preview', uri: 'file:///test.png', embedded, onClose: () => log.push('close'),
+    onBack: embedded ? () => log.push('back') : undefined,
+  }))
+  layout({ nativeEvent: { layout: { width: 400, height: 800 } } })
+  const event = (...points) => ({
+    nativeEvent: { timestamp: 1000, touches: points.map(([x, y]) => ({ pageX: x, pageY: y, locationX: x, locationY: y })) },
+  })
+  return {
+    log, zoomIn,
+    start: () => responder.onPanResponderGrant(event([100, 200])),
+    move: (dy, dx = 0) => responder.onPanResponderMove(event([100 + dx, 200 + dy])),
+    secondFinger: () => responder.onPanResponderStart(event([100, 260], [190, 260])),
+    release: (dy, vy = 0, delay = 10) => {
+      const end = event()
+      end.nativeEvent.timestamp += delay
+      responder.onPanResponderRelease(end, { dx: 0, dy, vy })
+    },
+    cancel: () => responder.onPanResponderTerminate(),
+  }
+}
+
+test('dragging an image tracks the finger, rebounds on cancellation and exits one level on release', () => {
+  const draft = imageViewer('ios')
+  draft.start()
+  draft.move(70)
+  draft.release(70)
+  draft.start()
+  draft.move(200)
+  draft.cancel()
+  draft.start()
+  draft.move(150)
+  draft.release(150)
+  assert.deepEqual(draft.log, [70, 'spring:0', 200, 'spring:0', 150, 'close'])
+  const result = imageViewer('android', true, true)
+  result.start()
+  result.move(15)
+  result.release(15, 2)
+  result.start()
+  result.move(50)
+  result.release(50, 1, 400)
+  result.start()
+  result.move(50)
+  result.release(50, 1)
+  assert.deepEqual(result.log, [15, 0, 50, 0, 50, 'back'])
+})
+
+test('pinch, zoomed pan, nonvertical gestures and web never swipe away a preview', () => {
+  const viewer = imageViewer('ios')
+  viewer.start()
+  viewer.move(60)
+  viewer.secondFinger()
+  viewer.move(90)
+  viewer.move(300)
+  viewer.release(300)
+  assert.deepEqual(viewer.log, [60, 0])
+  viewer.start()
+  viewer.move(10, 80)
+  viewer.move(250)
+  viewer.release(250)
+  viewer.start()
+  viewer.move(-120)
+  viewer.release(-120)
+  viewer.zoomIn()
+  viewer.start()
+  viewer.move(250)
+  viewer.release(250)
+  assert.deepEqual(viewer.log, [60, 0])
+  const browser = imageViewer('web')
+  browser.start()
+  browser.move(200)
+  browser.release(200)
+  assert.deepEqual(browser.log, [])
+})
+
 test('the image viewer embeds in results but owns a modal for drafts and conversation images', () => {
   const modals = []
   const { ImageLightbox } = component('components/ImageLightbox.tsx', {
@@ -976,6 +1214,7 @@ test('assistant templates keep drafts local, then submit only the chosen role', 
     '@/lib/completionDevice': {notificationScope: () => 'alice'}, '@/lib/assistantAlerts': {},
     '@/lib/storage': { readSecret: async () => 'host-mini', writeSecret: async () => {} },
     './Sheet': {Sheet: () => null, SheetSection: () => null, MenuRow: () => null},
+    './AssistantBack': { AssistantBack: web.View },
     './AssistantAvatar': { AvatarPicker: () => null, randomAvatar: () => 17 },
     '../../../../shared/assistantprompts/templates.json': catalog,
     '@/lib/api': { api: { async assistant(_gateway, _token, req) {
@@ -1091,4 +1330,42 @@ test('selecting text freezes a single selectable message across streaming update
   assert.equal(selected, value)
   buttons.get('完成')()
   assert.equal(frozen, '')
+})
+
+test('tapping a watch card opens the same-machine managed session, including from a notification', async () => {
+  const { createContext } = require('react')
+  const contexts = { SessionLinkContext: createContext(null), WatchTargets: createContext(new Map()) }
+  const turns = await import('../src/lib/turns.ts')
+  const origin = { machine: 'mac', engine: 'codex', native_id: 'listener' }
+  const destination = { machine: 'mac', engine: 'claude', native_id: 'worker', managed_id: 'target', title: '整理日志' }
+  let press, navigation
+  const { SessionLinks } = component('components/SessionLinks.tsx', {
+    ...surfaces,
+    'expo-router': { router: { push(value) { navigation = value } }, useFocusEffect() {} },
+    '@/lib/api': { refOf: s => [s.machine, s.engine, s.native_id].join(':') },
+    '@/lib/auth': { useAuth: () => ({ isCurrentConnection: () => true }) },
+    '@/lib/gatewayStream': { useGatewayFeed: () => ({ list: { sessions: [
+      { ...destination, machine: 'remote', title: 'wrong' }, destination,
+    ] } }) },
+    '@/lib/fileLinkContext': contexts,
+  })
+  const { TurnRow } = component('components/TurnView.tsx', {
+    ...surfaces, 'react-native': { ...web, Pressable: props => {
+      if (props.accessibilityHint === '打开被监听的会话') press = props.onPress
+      return props.children
+    } },
+    '@/lib/conversationPaging': {}, '@/lib/polling': { useSingleFlight() {} },
+    '@/lib/summary': {}, '@/lib/format': component('lib/format.ts', {}), '@/lib/turns': turns,
+    '@/lib/fileLinkContext': contexts, '@/lib/fileLinks': {}, '@/lib/promptDisplay': {},
+    './CopyText': {}, './ResultMedia': {}, './TurnResults': {}, './DraftImages': {}, './MarkdownView': {},
+  })
+  const turn = { key: 'id:watch', events: [], blocks: [{ kind: 'watch', time: '', watch: {
+    session: 'target', turn: 'abc', status: 'failed', error: 'fixture failure',
+  } }] }
+  const html = renderToStaticMarkup(createElement(SessionLinks, { origin }, createElement(TurnRow, { turn })))
+  assert.match(html, /整理日志/)
+  assert.match(html, /失败/)
+  assert.match(html, /fixture failure/)
+  await press()
+  assert.deepEqual(navigation, { pathname: '/session', params: { machine: 'mac', engine: 'claude', native_id: 'worker', title: '整理日志' } })
 })

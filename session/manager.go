@@ -124,12 +124,15 @@ func (m *Manager) Config() config.Config { return m.opts.Config }
 // SessionSettings are what every turn of a session asks for. A change applies from the
 // next turn on; a CLI process that is already running keeps what it has.
 type SessionSettings struct {
-	Model          string  `json:"model,omitempty"`
-	Effort         string  `json:"effort,omitempty"`
-	SystemPrompt   string  `json:"system_prompt,omitempty"`
-	WorkspaceRules *string `json:"workspace_rules,omitempty"`
-	NoTools        bool    `json:"no_tools,omitempty"`
-	Interactive    bool    `json:"interactive,omitempty"`
+	// ManagedDefaults keeps a restarted oneAgent-created session distinct
+	// from an adopted CLI thread. Both now have a native resume ID.
+	ManagedDefaults bool    `json:"managed_defaults,omitempty"`
+	Model           string  `json:"model,omitempty"`
+	Effort          string  `json:"effort,omitempty"`
+	SystemPrompt    string  `json:"system_prompt,omitempty"`
+	WorkspaceRules  *string `json:"workspace_rules,omitempty"`
+	NoTools         bool    `json:"no_tools,omitempty"`
+	Interactive     bool    `json:"interactive,omitempty"`
 	// UnsafeBypass is opt-in for a local CLI session. Remote commands have no such field.
 	UnsafeBypass bool `json:"unsafe_bypass,omitempty"`
 	// ToolTimeout gives the CLI's own tools a default timeout, where its driver knows a
@@ -266,10 +269,11 @@ type SendParams struct {
 // SetParams changes the name, model or effort of the session's later turns. The
 // unified effort scale is engine.Efforts.
 type SetParams struct {
-	ID     string
-	Name   string
-	Model  string
-	Effort string
+	Approval string
+	ID       string
+	Name     string
+	Model    string
+	Effort   string
 	// Labels are merged into the session's: a value replaces the old one, and an empty
 	// value removes the key. A nil map changes nothing.
 	Labels map[string]string

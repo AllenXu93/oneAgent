@@ -126,3 +126,33 @@ test('summary keeps steers on both sides of the reply, slots and stable unchange
   const [live] = buildTurns([{ ...event(1, 'assistant', ''), parts: [image] }, event(1, 'assistant', 'end')], 'done')
   assert.equal(turnParts(live).visible.size, 2)
 })
+
+test('watch cards survive history, detail, projected streams and raw tool view without duplicates', () => {
+  const watch = { session: 'target', turn: 'job', status: 'failed', error: 'first\nstatus: second' }
+  const raw = '[oneAgent session notification]\nsession: target\nturn: job\nstatus: failed\nerror: first\nstatus: second'
+  const history = mergeSummary(undefined, { turns: [{ ...row(1), steers: [{ ts: '', watch }] }], next_cursor: 42 })
+  const [folded] = summaryTurns(history, [], 42)
+  const detail = { ...folded, blocks: detailBlocks({ blocks: [{ kind: 'watch', ts: '', watch }] }) }
+  const live = buildTurns([{ ...event(1, 'user', 'notification'), user_display: { watch } }], 'running')
+  const [full] = buildTurns([event(1, 'user', raw)], 'running')
+  const [merged] = summaryTurns(history, live, 43)
+  for (const turn of [folded, detail, live[0], full, merged]) {
+    const { visible, hidden } = turnParts(turn)
+    assert.deepEqual([...visible].filter(b => b.kind === 'watch').map(b => b.watch), [watch])
+    assert.equal(hidden.length, 0)
+  }
+  const [quoted] = buildTurns([event(1, 'user', 'explain ' + raw)], 'completed')
+  assert.equal(quoted.blocks[0].kind, 'user')
+})
+
+test('task prompts and quiet checks have the same metadata in history and the live transcript', () => {
+  const scheduled = { name: 'report', prompt: 'check', quiet: true }
+  const [turn] = buildTurns([
+    { ...event(1, 'notice', 'check'), kind: 'scheduled_task', summary: 'report' },
+    { ...event(1, 'assistant', 'result'), kind: 'scheduled_no_update' },
+  ], 'completed')
+  const history = mergeSummary(undefined, { turns: [{ ...row(1), scheduled }], next_cursor: 1 })
+  assert.deepEqual(turn.scheduled, scheduled)
+  assert.deepEqual(summaryTurns(history, [], 1)[0].scheduled, scheduled)
+  assert.deepEqual(text(turn), ['result'])
+})

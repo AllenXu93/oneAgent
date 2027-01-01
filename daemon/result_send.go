@@ -69,24 +69,32 @@ func (d *daemon) sendToNative(ctx context.Context, command store.Command) (sessi
 	if len(conversation.Managed) > 0 {
 		row.ManagedID = conversation.Managed[len(conversation.Managed)-1].ID
 	}
+	var stopped bool
 	if row.ManagedID != "" {
 		out, err = d.sessions.Send(ctx, session.SendParams{
 			ID: row.ManagedID, Turn: session.TurnSpec{Prompt: command.Text, Images: command.Images, RuntimeContext: command.TaskContext, ServiceTier: command.ServiceTier},
-			Change: changeOf(command.Model, command.Effort), QueueOnly: command.Queue || command.RequestKey != "",
+			Change: changeOf(command.Model, command.Effort), QueueOnly: command.Queue,
 		})
-		if !errors.Is(err, session.ErrStopped) && !errors.Is(err, session.ErrNotFound) {
+		stopped = errors.Is(err, session.ErrStopped)
+		if !stopped && !errors.Is(err, session.ErrNotFound) {
 			return out, err
 		}
 	}
 	if row.CWD == "" {
 		return out, errors.New("target session has no working directory")
 	}
-	run, err := d.sessions.Run(ctx, session.RunParams{
+	params := session.RunParams{
 		Engine: row.Engine, CWD: row.CWD, Resume: row.NativeID, Force: row.ManagedID != "" || row.Engine == "codex",
 		AcceptOnLaunch: command.RequestKey != "",
 		Settings:       session.SessionSettings{Model: command.Model, Effort: command.Effort},
 		Turn:           session.TurnSpec{Prompt: command.Text, Images: command.Images, RuntimeContext: command.TaskContext, ServiceTier: command.ServiceTier},
-	})
+	}
+	var run session.Session
+	if stopped {
+		run, err = d.sessions.ResumeStopped(ctx, row.ManagedID, params)
+	} else {
+		run, err = d.sessions.Run(ctx, params)
+	}
 	return session.SendResult{Mode: "started", TurnID: run.TurnID}, err
 }
 

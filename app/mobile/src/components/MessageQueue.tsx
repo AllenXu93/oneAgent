@@ -7,7 +7,7 @@ import { useTheme } from '@/lib/theme'
 import { Sheet } from './Sheet'
 
 function description(item: Queued) {
-  return [item.images.length ? `${item.images.length} 张图片` : '', item.text].filter(Boolean).join(' · ') || '无文字预览'
+  return [item.images.length ? `${item.images.length} 张图片` : item.missingImages ? '含图片' : '', item.text].filter(Boolean).join(' · ') || '无文字预览'
 }
 
 // Keep the transcript's available height independent of the number of pending turns.
@@ -51,7 +51,7 @@ export function MessageQueue({ items, sending, onSteer, onRemove }: {
                 )}
                 <Pressable onPress={() => act(item, onRemove)} disabled={sending} style={styles.button}
                   accessibilityRole="button" accessibilityLabel={`撤回第 ${index + 1} 条排队消息`}>
-                  <Text style={[styles.label, { color: c.danger }]}>撤回</Text>
+                  <Text style={[styles.label, { color: c.accent }]}>撤回编辑</Text>
                 </Pressable>
               </View>
             </View>

@@ -14,6 +14,7 @@ daemon 或远端 gateway，不直接读数据库、不直接启动 CLI。
 | `view/detail.go` / `transcript.go` / `composer.go` / `images.go` | 会话详情、事件渲染、输入框、图片 |
 | `source/summary.go` / `present/summary.go` / `view/summary_feed.go` | 摘要视图读取、折叠行合并、按需加载与计价 |
 | `view/settings*.go` / `usage.go` | 设置页与本机用量 |
+| `view/settings_schedules.go` | 任务与派发记录经 `POST /fleet/schedules` 访问同一网关，不在桌面另起调度器 |
 | `view/send.go` / `newchat.go` / `projects.go` | 发送、新建会话、项目 |
 
 ### 本机记忆

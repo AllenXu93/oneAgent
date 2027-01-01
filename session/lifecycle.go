@@ -6,6 +6,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"syscall"
 	"time"
 )
 
@@ -16,6 +18,34 @@ func Terminal(status string) bool {
 		return true
 	}
 	return false
+}
+
+// A worker takes its lock before binding the socket. Retry the connection
+// during that gap, never the exchange once a control message has been sent.
+func (m *Manager) controlRequest(ctx context.Context, id string, msg message) (reply, error) {
+	dir, err := sessionDir(m.root, id)
+	if err != nil {
+		return reply{}, err
+	}
+	until := time.Now().Add(time.Second)
+	for {
+		if err := ctx.Err(); err != nil {
+			return reply{}, err
+		}
+		conn, err := connect(m.root, id)
+		if err == nil {
+			defer conn.Close()
+			return exchange(conn, msg)
+		}
+		if (!errors.Is(err, os.ErrNotExist) && !errors.Is(err, syscall.ECONNREFUSED)) || time.Now().After(until) || !workerLive(dir) {
+			return reply{}, err
+		}
+		select {
+		case <-ctx.Done():
+			return reply{}, ctx.Err()
+		case <-time.After(20 * time.Millisecond):
+		}
+	}
 }
 
 // Stop ends the session's running turn and its CLI. A session at a terminal state with
@@ -30,9 +60,12 @@ func (m *Manager) Stop(ctx context.Context, id string) (Session, error) {
 	if Terminal(session.Status) && session.Active == nil && len(session.Queue) == 0 {
 		return session, nil
 	}
-	resp, err := request(m.root, id, message{Type: "stop"})
+	resp, err := m.controlRequest(ctx, id, message{Type: "stop"})
 	if err == nil && resp.Session != nil && Terminal(resp.Session.Status) {
 		return *resp.Session, nil
+	}
+	if ctx.Err() != nil {
+		return Session{}, ctx.Err()
 	}
 	dir, dirErr := sessionDir(m.root, id)
 	if dirErr != nil {
@@ -47,6 +80,9 @@ func (m *Manager) Stop(ctx context.Context, id string) (Session, error) {
 	// No worker is alive, but its CLI may be.
 	if session, err = readSession(m.root, id); err != nil {
 		return Session{}, err
+	}
+	if Terminal(session.Status) && session.Active == nil && len(session.Queue) == 0 {
+		return session, nil
 	}
 	var cancelled *ActiveTurn
 	if session.Active != nil {
@@ -84,12 +120,15 @@ func (m *Manager) Cancel(ctx context.Context, id, turnID string) (TurnResult, er
 	if turnID == "" {
 		return TurnResult{}, fail(ErrInvalid, "a turn ID is required")
 	}
-	if resp, err := request(m.root, id, message{Type: "cancel", TurnID: turnID}); err == nil {
+	if resp, err := m.controlRequest(ctx, id, message{Type: "cancel", TurnID: turnID}); err == nil {
 		if resp.Turn != nil {
 			return *resp.Turn, nil
 		}
 		return TurnResult{}, errors.New("the worker returned no turn result")
 	} else {
+		if ctx.Err() != nil {
+			return TurnResult{}, ctx.Err()
+		}
 		dir, dirErr := sessionDir(m.root, id)
 		if dirErr != nil {
 			return TurnResult{}, dirErr

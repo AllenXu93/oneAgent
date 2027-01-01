@@ -1,4 +1,4 @@
-import type { PromptDisplay, TranscriptEvent } from './api'
+import type { PromptDisplay, SessionWatch, TranscriptEvent } from './api'
 import type { MessagePart } from './results'
 import { busyMessage, waitingMessage, writerConflict } from './sendFailure.ts'
 import { isRunningStatus } from './format.ts'
@@ -27,9 +27,10 @@ export interface TurnTool {
   status: ToolStatus
 }
 
-export type TurnBlockKind = 'user' | 'assistant' | 'thinking' | 'tool' | 'notice' | 'error'
+export type TurnBlockKind = 'watch' | 'user' | 'assistant' | 'thinking' | 'tool' | 'notice' | 'error'
 
 export interface TurnBlock {
+  watch?: SessionWatch
   display?: PromptDisplay
   kind: TurnBlockKind
   time: string
@@ -41,6 +42,7 @@ export interface TurnBlock {
 }
 
 export interface Turn {
+  scheduled?: { name: string; prompt?: string; quiet?: boolean }
   /** Stable across windows and pushes, so a row keeps its open state. */
   key: string
   id?: string
@@ -94,9 +96,12 @@ function toolFromUse(event: TranscriptEvent): TurnTool {
 function blockOf(event: TranscriptEvent, tools: Map<string, TurnBlock>): TurnBlock | null {
   const time = event.ts
   switch (event.type) {
-    case 'user':
+    case 'user': {
+      const watch = event.user_display?.watch ?? legacyWatch(event.text)
+      if (watch) return { kind: 'watch', time, watch }
       if (!event.text?.trim() && !event.parts?.length) return null
       return { kind: 'user', time, text: event.text, parts: event.parts, ...(event.user_display && { display: event.user_display }) }
+    }
 
     case 'assistant':
       if (!event.text?.trim() && !event.parts?.length) return null
@@ -190,6 +195,14 @@ function blockOf(event: TranscriptEvent, tools: Map<string, TurnBlock>): TurnBlo
   }
 }
 
+// Full tool transcripts intentionally omit display projections. Accept only
+// the complete daemon envelope here, including in older cached transcripts.
+function legacyWatch(text?: string): SessionWatch | undefined {
+  if (!text?.startsWith('[oneAgent session notification]')) return
+  const match = /^\[oneAgent session notification\]\r?\nsession: (\S+)\r?\nturn: (\S*)\r?\nstatus: (\S+)(?:\r?\nerror: ([\s\S]*))?$/.exec(text.trim())
+  if (match) return { session: match[1], turn: match[2], status: match[3], ...(match[4] && { error: match[4] }) }
+}
+
 /** sameEvents reports whether two turns hold the same event objects. */
 export function sameEvents(a: TranscriptEvent[], b: TranscriptEvent[]): boolean {
   if (a.length !== b.length) return false
@@ -241,7 +254,15 @@ export function buildTurns(events: TranscriptEvent[], live: string): Turn[] {
     const running = isLiveStatus(live) && index === groups.length - 1
     const tools = new Map<string, TurnBlock>()
     const blocks: TurnBlock[] = []
+    let scheduled: Turn['scheduled']
     for (const event of list) {
+      if (event.type === 'notice' && event.kind === 'scheduled_task') {
+        scheduled = { ...scheduled, name: event.summary || '', prompt: event.text }
+        continue
+      }
+      if (event.type === 'assistant' && (event.kind === 'scheduled_update' || event.kind === 'scheduled_no_update')) {
+        scheduled = { ...scheduled, name: scheduled?.name || event.summary || '', quiet: event.kind === 'scheduled_no_update' }
+      }
       const block = blockOf(event, tools)
       if (block) blocks.push(block)
     }
@@ -249,6 +270,7 @@ export function buildTurns(events: TranscriptEvent[], live: string): Turn[] {
       key,
       ...(key.startsWith('id:') ? { id: key.slice(3) } : {}),
       events: list,
+      ...(scheduled && { scheduled }),
       blocks,
       running,
       started: list[0]?.turn_started_at ?? blocks[0]?.time ?? list[0]?.ts ?? '',
@@ -300,6 +322,7 @@ export function turnParts(turn: Turn): {
   for (const block of turn.blocks) {
     switch (block.kind) {
       case 'user':
+      case 'watch':
       case 'error':
         visible.add(block)
         break

@@ -150,7 +150,11 @@ func (d *daemon) executeWithUploads(ctx context.Context, payload []byte, source 
 	case "steer":
 		result, err = d.sessions.Steer(ctx, command.ID, command.TurnID)
 	case "queue":
-		result, err = d.sessions.Queued(command.ID)
+		if command.WithControls {
+			result, err = d.sessions.QueueSnapshot(command.ID)
+		} else {
+			result, err = d.sessions.Queued(command.ID)
+		}
 	case "remove":
 		err = d.sessions.RemoveQueued(ctx, command.ID, command.TurnID)
 		result = struct{}{}

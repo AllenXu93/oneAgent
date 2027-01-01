@@ -1,9 +1,8 @@
-import { useState } from 'react'
-import { MenuRow, Sheet, SheetSection } from '@/components/Sheet'
-import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native'
+import { useEffect, useState } from 'react'
+import { Animated, Pressable, StyleSheet, Text, TextInput, View } from 'react-native'
 import {
   ChevronDown, Clock3, Bot, Ellipsis, FolderKanban, ListFilter, MessageSquareText, MessagesSquare, Monitor,
-  Plus, Search, X,
+  Plus, Search, X, Settings, Columns3, List,
 } from 'lucide-react-native'
 
 import type { MyMode } from '@/lib/tree'
@@ -13,7 +12,6 @@ const tabs = [
   ['recent', '会话', MessagesSquare],
   ['assistant', '助理', Bot],
   ['workspace', '工作空间', FolderKanban],
-  ['more', '更多', Ellipsis],
 ] as const
 
 export function ListTabs({ mode, setMode, bottom, unread, openSettings }: {
@@ -21,19 +19,20 @@ export function ListTabs({ mode, setMode, bottom, unread, openSettings }: {
 }) {
   const { c } = useTheme()
   const [more, setMore] = useState(false)
+  const edge = Math.max(10, bottom)
   const surface = { borderColor: c.border, backgroundColor: c.surface }
   return (
-    <View style={[styles.dock, { paddingBottom: Math.max(10, bottom) }]}>
+    <View pointerEvents="box-none" style={[styles.dock, { paddingBottom: edge }, more && { marginTop: -150, paddingTop: 159 }]}>
       <View style={[styles.tabs, styles.raised, surface]} accessibilityRole="tablist">
         {tabs.map(([id, label, Icon]) => {
-          const active = mode === id || (mode === 'board' && id === 'more')
+          const active = mode === id
           const color = active ? c.accent : c.text
           const count = id === 'recent' ? unread : 0
           return (
             <Pressable key={id} accessibilityRole="tab" accessibilityState={{ selected: active }}
               accessibilityLabel={count ? label + '，' + count + ' 条未读' : label}
-              accessibilityHint={active && id !== 'more' && id !== 'assistant' ? '回到列表顶部' : undefined}
-              onPress={() => id === 'more' ? setMore(true) : setMode(id)}
+              accessibilityHint={active && id !== 'assistant' ? '回到列表顶部' : undefined}
+              onPress={() => { setMore(false); setMode(id) }}
               style={({ pressed }) => [styles.tab, { backgroundColor: pressed ? c.pressed : active ? c.tint : 'transparent' }]}>
               <View>
                 <Icon size={21} strokeWidth={active ? 2 : 1.7} color={color} />
@@ -50,17 +49,48 @@ export function ListTabs({ mode, setMode, bottom, unread, openSettings }: {
           )
         })}
       </View>
-      <Sheet visible={more} onClose={() => setMore(false)} title="更多">
-        <SheetSection>
-          <MenuRow label="看板" selected={mode === 'board'} onPress={() => { setMore(false); setMode('board') }} />
-          <MenuRow label="设置" onPress={() => { setMore(false); openSettings() }} />
-        </SheetSection>
-      </Sheet>
+      {more && <MoreActions bottom={edge} onBoard={() => { setMore(false); setMode('board') }}
+        onSettings={() => { setMore(false); openSettings() }} />}
+      <Pressable accessibilityRole="button" accessibilityLabel="更多" accessibilityState={{ expanded: more }}
+        onPress={() => setMore(value => !value)}
+        style={[styles.fanButton, styles.raised, surface, (more || mode === 'board') && { backgroundColor: c.tint }]}>
+        {more ? <X size={20} color={c.accent} /> : <Ellipsis size={21} color={mode === 'board' ? c.accent : c.text} />}
+        <Text style={{ fontSize: 12, color: mode === 'board' || more ? c.accent : c.text }}>{more ? '收起' : '更多'}</Text>
+      </Pressable>
     </View>
   )
 }
 
-export function BoardFilters({ workspace, time, open }: {
+export function MoreActions({ bottom, onBoard, onSettings }: {
+  bottom: number; onBoard: () => void; onSettings: () => void
+}) {
+  const { c } = useTheme()
+  const [progress] = useState(() => new Animated.Value(0))
+  useEffect(() => {
+    const motion = Animated.timing(progress, { toValue: 1, duration: 180, useNativeDriver: true })
+    motion.start()
+    return () => motion.stop()
+  }, [progress])
+  return <>
+    {([['看板', Columns3, onBoard, 84, 73], ['设置', Settings, onSettings, 12, 119]] as const)
+      .map(([label, Icon, action, x, y]) => (
+        <Animated.View key={label} style={{ position: 'absolute', bottom: bottom + y, right: 14 + x, opacity: progress,
+          transform: [
+            { translateX: progress.interpolate({ inputRange: [0, .5, 1], outputRange: [x, x / 2 + 12, 0] }) },
+            { translateY: progress.interpolate({ inputRange: [0, 1], outputRange: [y, 0] }) },
+          ] }}>
+          <Pressable accessibilityRole="button" accessibilityLabel={label} onPress={action}
+            style={({ pressed }) => [styles.fanButton, styles.raised, { backgroundColor: pressed ? c.tint : c.surface, borderColor: c.border }]}>
+            <Icon size={21} color={c.accent} />
+            <Text style={{ color: c.text, fontSize: 12 }}>{label}</Text>
+          </Pressable>
+        </Animated.View>
+      ))}
+  </>
+}
+
+export function BoardFilters({ workspace, time, open, columns, toggle }: {
+  columns: boolean; toggle: () => void
   workspace?: string; time?: string; open: (group: 'workspace' | 'time') => void
 }) {
   const { c } = useTheme()
@@ -81,6 +111,10 @@ export function BoardFilters({ workspace, time, open }: {
           <ChevronDown size={14} color={selected ? c.accent : c.muted} />
         </Pressable>
       ))}
+      <Pressable accessibilityRole="button" accessibilityLabel={columns ? '切换为列表' : '切换为看板'}
+        style={[styles.circle, { borderColor: c.border }]} onPress={toggle}>
+        {columns ? <List color={c.text} size={19} /> : <Columns3 color={c.text} size={19} />}
+      </Pressable>
     </View>
   )
 }
@@ -171,6 +205,7 @@ const styles = StyleSheet.create({
   action: { minWidth: 44, minHeight: 44, alignItems: 'center', justifyContent: 'center' },
   circle: { width: 44, height: 44, borderRadius: 22, borderWidth: 1, alignItems: 'center', justifyContent: 'center' },
   dot: { width: 7, height: 7, borderRadius: 4, position: 'absolute', top: 6, right: 6 },
+  fanButton: { width: 62, height: 62, borderRadius: 31, gap: 3, alignItems: 'center', justifyContent: 'center' },
   dock: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingHorizontal: 14, paddingTop: 9 },
   raised: { borderWidth: 1, shadowColor: '#101820', shadowOpacity: 0.1, shadowRadius: 10, shadowOffset: { width: 0, height: 3 }, elevation: 4 },
   tabs: { flex: 1, flexDirection: 'row', borderRadius: 36, padding: 4 },

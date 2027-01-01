@@ -1066,9 +1066,6 @@ func (a *App) sessionRowBody(c *ui.Context, s *model.Session, selected bool, sub
 	if selected {
 		title.FontWeight(600)
 	}
-	if s.Followed {
-		ui.Icon(c, starMark).Size(10, 10).TextColor(t.Accent)
-	}
 	if s.Pinned {
 		ui.Icon(c, pinMark).Size(10, 10).TextColor(t.TextMuted)
 	}
@@ -1174,13 +1171,6 @@ func (a *App) sessionMenu(m *ui.Menu, s *model.Session) {
 		if sessionID := sessionCopyID(*s); sessionID != "" && m.Item("复制会话 ID").Chosen() {
 			copyText(sessionID)
 		}
-		if s.Followed {
-			if m.Item("取消关注").Chosen() {
-				a.setFollowed(s.Key, false)
-			}
-		} else if m.Item("关注").Chosen() {
-			a.setFollowed(s.Key, true)
-		}
 		if s.Pinned {
 			if m.Item("取消置顶").Chosen() {
 				a.setPinned(s.Key, false)
@@ -1219,8 +1209,14 @@ func (a *App) sessionMenu(m *ui.Menu, s *model.Session) {
 				if m.Item("取消归档").Chosen() {
 					a.setArchived(s.Key, false)
 				}
-			} else if m.Item("归档").Chosen() {
-				a.setArchived(s.Key, true)
+			} else {
+				label := "归档"
+				if s.Engine == "agy" {
+					label = "在 oneAgent 中归档"
+				}
+				if m.Item(label).Chosen() {
+					a.setArchived(s.Key, true)
+				}
 			}
 		}
 	}
@@ -1300,14 +1296,14 @@ func (a *App) filterSidebar(grouped bool) ([]model.Session, sidebarCounts) {
 	return a.filterSessionRows(sessionRowFilter{
 		grouped: grouped, sidebarWorkspace: true, cutoff: windowCutoff(a.windowChoice, time.Now()),
 		hideSubagents: a.display.Workspace.HideSubagents,
-		keepFollowed:  a.mode == modeHome || a.mode == int(tree.ByActivity),
+		keepPinned:    a.mode == modeHome || a.mode == int(tree.ByActivity),
 	})
 }
 
 type sessionRowFilter struct {
-	grouped, sidebarWorkspace, keepFollowed bool
-	hideSubagents                           bool
-	cutoff                                  time.Time
+	grouped, sidebarWorkspace, keepPinned bool
+	hideSubagents                         bool
+	cutoff                                time.Time
 }
 
 func (a *App) filterSessionRows(filter sessionRowFilter) ([]model.Session, sidebarCounts) {
@@ -1353,7 +1349,7 @@ func (a *App) filterSessionRows(filter sessionRowFilter) ([]model.Session, sideb
 		if grouped {
 			eligible = append(eligible, s)
 		}
-		if !s.Archived && !cutoff.IsZero() && s.Updated.Before(cutoff) && !(filter.keepFollowed && s.Followed) {
+		if !s.Archived && !cutoff.IsZero() && s.Updated.Before(cutoff) && !(filter.keepPinned && s.Pinned) {
 			continue
 		}
 		if q != "" && !matches(s, q) {

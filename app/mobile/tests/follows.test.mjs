@@ -13,7 +13,7 @@ registerHooks({
   },
 })
 
-const { legacyFollows, mergeSessionFlags, readFollows, writeFollows } = await import('../src/lib/follows.ts')
+const { legacyFollows, mergeSessionFlags, togglePinFlags, withPins, readFollows, writeFollows } = await import('../src/lib/follows.ts')
 const { api } = await import('../src/lib/api.ts')
 const { writeSecret } = await import('../src/lib/storage.ts')
 
@@ -25,7 +25,7 @@ test('legacy follows retire only after confirmation and respect remote removals'
   const visible = [refs[0], { ...refs[1], follow: { value: false, at: 12 } }]
   const { remaining, changes } = legacyFollows(visible, await readFollows(owner))
   assert.deepEqual(remaining, new Set(['mac:codex:a', 'mac:codex:c']))
-  assert.deepEqual(changes, { 'mac:codex:a': { follow: { value: true, at: 1 } } })
+  assert.deepEqual(changes, { 'mac:codex:a': { pin: { value: true, at: 1 } } })
   t.mock.method(globalThis, 'fetch', async (url, init) => {
     assert.equal(url, 'https://mock.invalid/v1/sessions/flags')
     assert.equal(init.method, 'POST')
@@ -37,6 +37,27 @@ test('legacy follows retire only after confirmation and respect remote removals'
   const confirmed = legacyFollows(visible, remaining)
   assert.deepEqual(confirmed.changes, {})
   assert.deepEqual(confirmed.remaining, new Set(['mac:codex:c']))
+})
+
+test('old follows and pins share one state and unpin clears both clocks', () => {
+  const row = { machine: 'mac', engine: 'codex', native_id: 'a' }
+  const local = new Set(['mac:codex:a'])
+  const follow = { value: true, at: Date.now() + 1000 }
+  const pin = { value: true, at: 23 }
+  for (const old of [row, { ...row, follow }, { ...row, pin }, { ...row, follow, pin },
+    { ...row, follow, pin: { value: false, at: 24 } }]) {
+    const [shown] = withPins([old], local)
+    assert.equal(shown.pin.value, true)
+    const cleared = togglePinFlags(shown)
+    assert.equal(cleared.pin.value, false)
+    assert.equal(cleared.follow.value, false)
+    assert.equal(cleared.follow.at, cleared.pin.at)
+    assert.ok(cleared.pin.at > (old.follow?.at ?? 0))
+    const fresh = mergeSessionFlags(old, cleared)
+    assert.equal(withPins([fresh], local)[0].pin.value, false)
+    assert.deepEqual(legacyFollows([fresh], local).changes, {})
+    assert.equal(togglePinFlags(fresh).pin.value, true)
+  }
 })
 
 test('device-wide follows cannot affect an account whose visible session has the same ref', async () => {

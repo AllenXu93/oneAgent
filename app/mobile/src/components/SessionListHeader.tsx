@@ -1,5 +1,5 @@
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native'
-import { Star } from 'lucide-react-native'
+import { Pin } from 'lucide-react-native'
 
 import type { ListStatus } from '@/lib/format'
 import { useTheme } from '@/lib/theme'
@@ -14,8 +14,8 @@ interface Props {
   selectStatus: (status: ListStatus) => void
   messages?: boolean
   query: string
-  followedOnly: boolean
-  toggleFollowed: () => void
+  pinnedOnly: boolean
+  togglePinned: () => void
   unreadCount: number
   unreadOnly: boolean
   toggleUnread: () => void
@@ -29,7 +29,7 @@ interface Props {
 
 export function SessionListHeader({
   loading, summary, statusChoices, selectStatus, query, messages,
-  followedOnly, toggleFollowed, unreadCount, unreadOnly,
+  pinnedOnly, togglePinned, unreadCount, unreadOnly,
   toggleUnread, resultCount, searching, filtering, clearConditions, reconnecting, error,
 }: Props) {
   const { c } = useTheme()
@@ -42,7 +42,7 @@ export function SessionListHeader({
             active={statusChoices.includes(label)} onPress={() => selectStatus(label)} />
         ))}
         <Quick label="未读" count={loading ? undefined : unreadCount} active={unreadOnly} onPress={toggleUnread} />
-        <Quick label="关注" active={followedOnly} onPress={toggleFollowed} />
+        <Quick label="置顶" active={pinnedOnly} onPress={togglePinned} />
       </ScrollView>
       {filtering || searching ? (
         <View style={styles.scope}>
@@ -72,7 +72,7 @@ function Quick({ label, count, active, onPress }: {
       style={styles.touch} onPress={onPress}>
       {({ pressed }) => (
         <View style={[styles.chip, { backgroundColor: active ? c.tint : pressed ? c.pressed : c.hover }]}>
-          {label === '关注' ? <Star size={14} color={active ? c.accent : c.muted} fill={active ? c.accent : 'transparent'} /> :
+          {label === '置顶' ? <Pin size={14} color={active ? c.accent : c.muted} fill={active ? c.accent : 'transparent'} /> :
             <StatusDot c={c} size={7} tone={label === '待回答' ? 'wait' : label === '运行中' ? 'run' : 'ok'} />}
           <Text style={[styles.chipLabel, { color: active ? c.accent : c.text }]}>
             {count == null ? label : `${label} ${count}`}

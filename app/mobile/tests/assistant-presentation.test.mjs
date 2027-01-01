@@ -65,3 +65,15 @@ test('the iOS toolbox handles empty groups returned as null arrays by older gate
   assert.deepEqual(tips.find(t => t.key === 'memories').items, [])
   assert.equal(tips.find(t => t.key === 'alarms').items[0].id, 'E1')
 })
+
+test('assistant back gesture requires a single rightward edge drag and a distance or fling threshold', async () => {
+  const { startsBackSwipe, finishesBackSwipe } = await import('../src/lib/assistantPresentation.ts')
+  assert.equal(startsBackSwipe(10, 18, 3, 1), true)
+  assert.equal(startsBackSwipe(80, 18, 3, 1), false)
+  assert.equal(startsBackSwipe(10, 18, 21, 1), false)
+  assert.equal(startsBackSwipe(10, 18, 3, 2), false)
+  assert.equal(finishesBackSwipe(50, 4, 0.2, 390), false)
+  assert.equal(finishesBackSwipe(50, 4, 0.9, 390), true)
+  assert.equal(finishesBackSwipe(125, 4, 0, 390), true)
+  assert.equal(finishesBackSwipe(125, 160, 0, 390), false)
+})

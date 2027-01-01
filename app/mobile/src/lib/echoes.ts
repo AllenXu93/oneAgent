@@ -1,4 +1,5 @@
 import type { QueueEntry, TranscriptEvent } from './api'
+import type { Turn } from './turns'
 import type { SummaryRow } from './summary'
 import type { DraftImage } from './imageDrafts'
 import { matchesImagePrompt } from './results.ts'
@@ -19,12 +20,22 @@ export interface Echo {
   // stays off the phone's clock, which may differ from the machine's.
   afterPosition?: number
   afterTurnID?: string
+  /** Last completed transcript turn when sending from an idle session. */
+  completedKey?: string
   after: string
+}
+
+// The watch can announce "running" before delivering the new prompt. That
+// status does not restart the previous turn or make it a valid cancel target.
+export function awaitingNextTurn(echoes: Echo[], latest?: Turn): boolean {
+  return !!latest && echoes.some(echo => echo.completedKey === latest.key &&
+    !(echo.turnID && echo.turnID === latest.id))
 }
 
 // Queued is a message waiting behind the running turn. The turn ID is what
 // steer and remove act on.
 export interface Queued {
+  missingImages?: boolean
   turnID: string
   text: string
   steerable: boolean
@@ -107,6 +118,7 @@ export function reconcileQueue(
   session: string,
   rows: QueueEntry[],
   events: TranscriptEvent[],
+  saved?: (turn: string) => Pick<Queued, 'images' | 'text'> | undefined,
 ) {
   const local = new Map(current.session === session ? current.items.map(item => [item.turnID, item]) : [])
   const seen = new Set<string>()
@@ -114,10 +126,13 @@ export function reconcileQueue(
   for (const row of rows) {
     if (!row.turn_id || seen.has(row.turn_id)) continue
     seen.add(row.turn_id)
+    const draft = local.get(row.turn_id) ?? saved?.(row.turn_id)
+    const images = draft?.images ?? []
     items.push({
       turnID: row.turn_id,
-      text: row.text || '',
-      images: local.get(row.turn_id)?.images ?? [],
+      text: draft?.text ?? row.text ?? '',
+      images,
+      ...(row.has_images && !images.length && { missingImages: true }),
       steerable: !!row.steerable && !row.separate_turn,
     })
   }

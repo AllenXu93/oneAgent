@@ -65,7 +65,15 @@ export interface Usage {
 // "chat" is only what was said and "full" adds thinking and tool input/output.
 export type TranscriptView = 'default' | 'chat' | 'full'
 
+export interface SessionWatch {
+  session: string
+  turn?: string
+  status: string
+  error?: string
+}
+
 export interface PromptDisplay {
+  watch?: SessionWatch
   text: string
   parts?: MessagePart[]
   files?: string[]
@@ -185,6 +193,7 @@ export interface CLICapabilities {
   model_switch?: boolean
   /** native joins the running turn; queued/none run the message next. */
   steer?: 'native' | 'queued' | 'none'
+  steer_images?: boolean
 }
 
 export interface MachineCLI {
@@ -289,6 +298,7 @@ export interface SendResult {
 }
 
 export interface QueueEntry {
+  has_images?: boolean
   turn_id: string
   text: string
   steerable: boolean
@@ -551,6 +561,11 @@ export const api = {
     return request<Session>(gateway, token, sessionPath(ref), { signal })
   },
 
+  resolveSession(gateway: string, token: string, ref: Ref, target: string, watch: boolean, signal: AbortSignal) {
+    const params = watch ? { watch: target } : { link: target }
+    return request<Session>(gateway, token, sessionPath(ref) + '/resolve' + query(params), { signal })
+  },
+
   agents(gateway: string, token: string, ref: Ref): Promise<Session[]> {
     return request<Session[]>(gateway, token, sessionPath(ref) + '/agents')
   },
@@ -671,7 +686,11 @@ export const api = {
   },
 
   async queue(gateway: string, token: string, ref: Ref, signal?: AbortSignal) {
-    const reply = await request<{ result: QueueEntry[] }>(gateway, token, sessionPath(ref) + '/queue', { signal })
+    const { result } = await request<{ result: QueueEntry[] | { items: QueueEntry[]; approval?: string; active_turn?: string } }>(
+      gateway, token, sessionPath(ref) + '/queue?controls=1', { signal })
+    // Older gateways return only the queue.
+    const reply = Array.isArray(result) ? { result, approval: undefined, activeTurn: undefined }
+      : { result: result?.items, approval: result?.approval, activeTurn: result?.active_turn }
     if (!Array.isArray(reply?.result) || reply.result.some(row =>
       typeof row?.turn_id !== 'string' || !row.turn_id || typeof row.text !== 'string' ||
       typeof row.steerable !== 'boolean' || (row.separate_turn != null && typeof row.separate_turn !== 'boolean')

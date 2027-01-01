@@ -93,7 +93,7 @@ func TestAgentFamilyUsesExplicitSameMachineAncestry(t *testing.T) {
 
 func TestHideSubagentsBeforeSidebarFiltering(t *testing.T) {
 	rows := append(sidebarAgentRows(),
-		model.Session{Key: "nested", ParentThreadID: "child", Engine: "codex", Machine: "mac", Followed: true},
+		model.Session{Key: "nested", ParentThreadID: "child", Engine: "codex", Machine: "mac", Pinned: true},
 		model.Session{Key: "orphan", ParentThreadID: "missing", Engine: "claude", Remote: true},
 		model.Session{Key: "archived", ParentThreadID: "parent", Archived: true},
 		model.Session{Key: "btw", ParentThreadID: "parent", BTW: true, Engine: "codex", Machine: "mac"},

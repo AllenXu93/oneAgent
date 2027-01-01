@@ -187,3 +187,17 @@ func TestSummaryPageCompleteRepliesWithinBudget(t *testing.T) {
 		t.Fatal("an oversized reply should not starve smaller replies or mutate the turn")
 	}
 }
+
+func TestWatchSummaryRoundTrip(t *testing.T) {
+	raw := "[oneAgent session notification]\nsession: target\nturn: t1\nstatus: failed\nerror: first\nstatus: second"
+	display := engine.DisplayPrompt("codex", raw, nil)
+	if display == nil || display.Watch == nil || display.Watch.Error != "first\nstatus: second" {
+		t.Fatal(display)
+	}
+	blocks := []*Block{{Kind: BlockWatch, Watch: display.Watch}, {Kind: BlockUser, Text: "follow up"}, {Kind: BlockAssistant, Text: "answer"}, {Kind: BlockWatch, Watch: &Watch{Session: "other", Status: "completed"}}}
+	row := View(&Turn{Blocks: blocks})
+	got := SummaryTurn(row).Blocks
+	if len(got) != 4 || got[0].Kind != BlockWatch || *got[0].Watch != *display.Watch || got[1].Text != "follow up" || got[2].Text != "answer" || got[3].Watch.Session != "other" || len(row.Notices) != 0 {
+		t.Fatalf("%+v", row)
+	}
+}

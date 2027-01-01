@@ -189,7 +189,13 @@ oneagent session search --cwd ~/work --engine codex "panic"
 
 用 `session archive` 收起会话。默认列表和 `--all` 隐藏已归档的会话，`session list --archived` 可以查看，`session unarchive` 可以恢复。S 可以是托管 ID 或 `engine:native_id`。
 
-Codex 会话会同步归档到 Codex，恢复时也会同步。请等当前轮次结束后操作。手动归档时如果 Codex 拒绝操作，oneAgent 会返回错误并保留原标记。其他引擎目前只在 oneAgent 中归档。归档不会删除对话。
+请先结束当前轮次，并关闭仍在写入该会话的原生终端。恢复后可以继续发送。归档不会删除对话。
+
+| 引擎 | 归档和恢复范围 |
+| --- | --- |
+| Codex | 调用原生 `thread/archive` 和 `thread/unarchive`。原生操作失败时保留原标记 |
+| Claude Code、Pi、Grok | 对本地会话主记录文件追加 `.oneagent-archived` 后缀，恢复时原位改回。若发现多份记录或恢复目标已存在，操作会失败。未发现原生文件时只标记 oneAgent 记录。这不会修改云端会话或第三方索引 |
+| AGY | oneAgent 内归档。原生界面另见 [Agent View](https://antigravity.google/docs/cli/agent-view/) 的 F3 归档和恢复操作 |
 
 ```sh
 oneagent session archive 5b3bfe0b974a78a5b1ded047
@@ -326,6 +332,8 @@ $ oneagent session read --chat --limit 2 5b3bfe0b974a78a5b1ded047
 ```
 
 ### 切换模型和思考强度
+
+`oneagent new --engine codex --approval interactive "检查改动"` 创建可交互审批的会话。`oneagent session set --approval interactive S` 修改本机空闲托管会话。可选值为 `default`、`interactive`、`no-tools`、`bypass`。`default` 清除显式覆盖，原生续聊沿用引擎策略。`bypass` 请求跳过权限检查，仅限可信的本机任务。详见[会话权限](session-agent-actions.md)。
 
 `session set` 从下一轮起生效，不发消息。`session send --model M --effort E` 从这条消息起生效。
 

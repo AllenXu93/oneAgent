@@ -441,45 +441,7 @@ func firstModel(events []engine.Event, fallback string) string {
 	return fallback
 }
 
-// watchHeader starts every message `oneagent watch` delivers.
-const watchHeader = "[oneAgent session notification]"
-
-// WatchNotice reads a session notification. The daemon writes one fixed text
-// for every watch, so a message that does not carry it is an ordinary prompt
-// that happens to be quoted, not a notification.
-func WatchNotice(text string) (*Watch, bool) {
-	rest, found := strings.CutPrefix(strings.TrimSpace(text), watchHeader)
-	if !found {
-		return nil, false
-	}
-	w := &Watch{}
-	lines := strings.Split(strings.TrimSpace(rest), "\n")
-fields:
-	for i, line := range lines {
-		key, value, ok := strings.Cut(line, ":")
-		if !ok {
-			continue
-		}
-		value = strings.TrimSpace(value)
-		switch key {
-		case "session":
-			w.Session = value
-		case "turn":
-			w.Turn = value
-		case "status":
-			w.Status = value
-		case "error":
-			// The error is the rest of the message; it may span lines, and a
-			// line inside it is not another field.
-			w.Error = strings.TrimSpace(strings.Join(append([]string{value}, lines[i+1:]...), "\n"))
-			break fields
-		}
-	}
-	if w.Session == "" {
-		return nil, false
-	}
-	return w, true
-}
+func WatchNotice(text string) (*Watch, bool) { return engine.WatchNotice(text) }
 
 // CompactNotice reads a compaction notice and the context sizes it reported.
 // Every driver writes the counts as "compacted: before → after tokens" (pi

@@ -93,7 +93,7 @@ type newChatState struct {
 	forkKey  string
 	forkAt   turnview.ForkAction
 	forkFrom string
-	// follow keeps the session this window creates in the 关注 view, which is
+	// follow pins the session this window creates, which is
 	// the only difference between /new and /new-and-watch.
 	follow bool
 }

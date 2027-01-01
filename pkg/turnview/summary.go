@@ -10,6 +10,7 @@ import (
 // Steer keeps additional user messages in a folded turn. The last reply
 // may precede a newly delivered prompt while the turn is still running.
 type Steer struct {
+	Watch       *Watch                `json:"watch,omitempty"`
 	Text        string                `json:"text"`
 	Parts       []engine.MessagePart  `json:"parts,omitempty"`
 	MessageID   string                `json:"message_id,omitempty"`
@@ -77,6 +78,10 @@ func SummaryTurn(v TurnView) *Turn {
 	appendSteers := func(after bool) {
 		for _, s := range v.Steers {
 			if s.AfterReply == after {
+				if s.Watch != nil {
+					t.Blocks = append(t.Blocks, &Block{Kind: BlockWatch, Watch: s.Watch, Time: s.Time})
+					continue
+				}
 				t.Blocks = append(t.Blocks, &Block{Kind: BlockUser, Text: s.Text, Parts: s.Parts, MessageID: s.MessageID, Time: s.Time})
 			}
 		}
@@ -172,7 +177,7 @@ func view(t *Turn) TurnView {
 	for _, b := range t.Blocks {
 		switch b.Kind {
 		case BlockUser:
-			if v.User == "" && len(v.UserParts) == 0 {
+			if v.User == "" && len(v.UserParts) == 0 && len(v.Steers) == 0 {
 				v.User, v.UserParts = blockText(b), b.Parts
 				v.UserMessageID = b.MessageID
 				v.UserFork = b.Fork
@@ -205,7 +210,11 @@ func view(t *Turn) TurnView {
 			v.Thinking++
 		case BlockTool:
 			v.Tools++
-		case BlockNotice, BlockCompact, BlockWatch, BlockWriterWait, BlockError:
+		case BlockWatch:
+			if b.Watch != nil {
+				v.Steers = append(v.Steers, Steer{Watch: b.Watch, Time: b.Time})
+			}
+		case BlockNotice, BlockCompact, BlockWriterWait, BlockError:
 			if notice := noticeText(b); notice != "" {
 				v.Notices = append(v.Notices, notice)
 			}
@@ -307,15 +316,6 @@ func blockText(b *Block) string {
 
 func noticeText(b *Block) string {
 	switch b.Kind {
-	case BlockWatch:
-		if b.Watch == nil {
-			return ""
-		}
-		text := "watch: " + b.Watch.Status
-		if b.Watch.Error != "" {
-			text += ": " + b.Watch.Error
-		}
-		return text
 	case BlockError:
 		if b.Error != "" {
 			return "error: " + b.Error

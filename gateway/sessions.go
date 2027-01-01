@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/AllenXu93/oneAgent/engine"
 	"github.com/AllenXu93/oneAgent/pkg/fleet"
 	"github.com/AllenXu93/oneAgent/pkg/streamproto"
 	"github.com/AllenXu93/oneAgent/session"
@@ -150,6 +151,50 @@ func (g *Gateway) get(w http.ResponseWriter, r *http.Request) error {
 		return notFound(err)
 	}
 	writeJSON(w, http.StatusOK, row)
+	return nil
+}
+
+// resolveSession uses the same driver URI parser and matching rules as
+// desktop. A watch names a managed session on the sending machine only.
+func (g *Gateway) resolveSession(w http.ResponseWriter, r *http.Request) error {
+	ref, err := g.parseRef(r)
+	if err != nil {
+		return err
+	}
+	if _, err = fleet.Get(r.Context(), g.store, ref); err != nil {
+		return notFound(err)
+	}
+	values := r.URL.Query()
+	watch, raw := values.Get("watch"), values.Get("link")
+	if (watch == "") == (raw == "") {
+		return badRequest("expected one watch or session link")
+	}
+	link := engine.SessionLink{Machine: ref.Machine, ID: watch}
+	if raw != "" {
+		var ok bool
+		link, ok = engine.ParseSessionLink(raw)
+		if !ok {
+			return badRequest("invalid session link")
+		}
+	}
+	missing := statusError{http.StatusNotFound, errors.New("session unavailable or ambiguous")}
+	if link.Machine != "" && !g.machineAllowed(link.Machine) {
+		return missing
+	}
+	rows, _, err := g.store.QuerySessions(r.Context(), store.SessionQuery{LinkID: link.ID, Machine: link.Machine, Engine: link.Engine, Machines: slices.Collect(maps.Keys(g.allowed))})
+	if err != nil {
+		return err
+	}
+	i, ok := engine.ResolveSessionLink(engine.SessionTarget{Machine: ref.Machine}, link, rows, func(s store.Session) engine.SessionTarget {
+		if !g.machineAllowed(s.Machine) || s.Parent != "" || s.Owner != "" || watch != "" && s.ManagedID != watch {
+			return engine.SessionTarget{}
+		}
+		return engine.SessionTarget{Key: s.Ref.String(), Machine: s.Machine, Engine: s.Engine, NativeID: s.NativeID, ManagedID: s.ManagedID}
+	})
+	if !ok {
+		return missing
+	}
+	writeJSON(w, http.StatusOK, rows[i])
 	return nil
 }
 

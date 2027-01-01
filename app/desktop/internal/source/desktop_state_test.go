@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/AllenXu93/oneAgent/app/desktop/internal/model"
 	"github.com/AllenXu93/oneAgent/store"
 	"github.com/AllenXu93/oneAgent/store/local"
 )
@@ -178,6 +179,33 @@ func TestConcurrentDesktopImport(t *testing.T) {
 	p := savedPrefs(t, db)
 	if p.Theme != "paper" || len(p.ReadAt) != 1 || len(p.UnreadCompletions) != 1 {
 		t.Fatal("concurrent import changed data")
+	}
+}
+
+func TestLegacyFollowIsPinnedUntilExplicitUnpin(t *testing.T) {
+	db := testState(t)
+	s := &Sessions{state: db}
+	old := store.SessionFlag{Value: true, At: time.Now().UnixMilli() + 500}
+	if err := s.saveOne("followed", "a", old); err != nil {
+		t.Fatal(err)
+	}
+	s.prefs = savedPrefs(t, db)
+	row := model.Session{Key: "a"}
+	s.applyPrefs(&row)
+	if !row.Pinned {
+		t.Fatal("legacy follow hidden")
+	}
+	for _, pinned := range []bool{false, true, false} {
+		if err := s.SetPinned(t.Context(), row.Key, pinned); err != nil {
+			t.Fatal(err)
+		}
+		s.prefs = savedPrefs(t, db)
+		s.applyPrefs(&row)
+		pin, follow := s.prefs.Pinned[row.Key], s.prefs.Followed[row.Key]
+		if row.Pinned != pinned || follow.Value || pin.At <= old.At || pin.At != follow.At {
+			t.Fatalf("pin=%+v follow=%+v shown=%v", pin, follow, row.Pinned)
+		}
+		old = pin
 	}
 }
 

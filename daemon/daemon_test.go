@@ -511,6 +511,13 @@ func TestRemoteCommands(t *testing.T) {
 		if out, err = dispatch(store.Command{Kind: "compact", ID: started.ID}); err != nil || !strings.Contains(out, started.ID) {
 			t.Fatalf("compact: %s %v", out, err)
 		}
+		// The archive now touches the CLI transcript. Wait for compaction to leave it idle.
+		waitCtx, cancelWait := context.WithTimeout(ctx, 15*time.Second)
+		defer cancelWait()
+		waitFor(t, waitCtx, "compaction completed", func() bool {
+			got, err := m.d.sessions.Get(ctx, started.ID)
+			return err == nil && got.Active == nil && len(got.Queue) == 0 && session.Terminal(got.Status)
+		})
 		if out, err = dispatch(store.Command{Kind: "archive", ID: started.ID, Archived: true}); err != nil {
 			t.Fatalf("archive: %s %v", out, err)
 		}
@@ -519,6 +526,12 @@ func TestRemoteCommands(t *testing.T) {
 		}
 		if out, err = dispatch(store.Command{Kind: "archive", Archived: true}); err == nil {
 			t.Fatalf("archive without a session accepted: %s", out)
+		}
+		if _, err = dispatch(store.Command{Kind: "send", ID: started.ID, Text: "while archived"}); err == nil {
+			t.Fatal("sent to archived transcript")
+		}
+		if _, err = dispatch(store.Command{Kind: "archive", ID: started.ID, Archived: false}); err != nil {
+			t.Fatal(err)
 		}
 		// A turn that is still running is what stop cancels. The fake CLI's "hang"
 		// prompt waits until it is signalled, so the stop cannot race the turn's end.

@@ -307,7 +307,7 @@ func (a *App) finishShell(sh *shellSession, result source.SendResult, key string
 	a.sending[key] = true
 	if sh.NC != nil && sh.NC.follow {
 		// /new-and-watch asks for the row to stay at hand after the turn ends.
-		a.setFollowed(key, true)
+		a.setPinned(key, true)
 	}
 	if a.selected != sh.Key {
 		if a.win != nil {

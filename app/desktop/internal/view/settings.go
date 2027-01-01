@@ -15,6 +15,7 @@ import (
 // settingsState is the settings page's own data. It belongs to the window, so
 // opening settings does not change the collection the sidebar is reading.
 type settingsState struct {
+	schedules     schedulePage
 	memory        *memoryPage
 	preset        *workspacePresetEditor
 	sample        markdown.Options
@@ -109,8 +110,9 @@ type modelSyncState struct {
 }
 
 const (
-	settingsAgentsTab = 3
-	settingsUsageTab  = 5
+	settingsSchedulesTab = 9
+	settingsAgentsTab    = 3
+	settingsUsageTab     = 5
 )
 
 // settingsSections is the settings sidebar, with stable page IDs: the page
@@ -128,6 +130,7 @@ var settingsSections = []struct {
 	{listMark, "对话", "调整消息排版、发送方式和阅读习惯"},
 	{gearMark, "记忆设置", "选择使用范围，统一设置记忆与复盘规则"},
 	{listMark, "记忆管理", "查看、修改和删除保存在本机的记忆"},
+	{listMark, "定时任务", "与使用同一网关和令牌的手机同步"},
 }
 
 // openSettings shows the settings page and starts reading what it lists.
@@ -431,7 +434,7 @@ func (a *App) settingsSidebar(c *ui.Context) {
 				title string
 				tabs  []int
 			}{
-				{"偏好", []int{0, 6, 1}}, {"环境与工具", []int{2, 3, 4}}, {"记忆", []int{7, 8}}, {"用量", []int{5}},
+				{"偏好", []int{0, 6, 1}}, {"环境与工具", []int{2, 3, 4, settingsSchedulesTab}}, {"记忆", []int{7, 8}}, {"用量", []int{5}},
 			} {
 				ui.Text(c, group.title).FontSize(11.5).FontWeight(550).TextColor(t.TextMuted).Padding(17, 10, 5, 10)
 				for _, i := range group.tabs {
@@ -454,6 +457,9 @@ func (a *App) settingsSidebar(c *ui.Context) {
 					})
 					if row.Clicked() {
 						s.tab = i
+						if i == settingsSchedulesTab {
+							a.scheduleAction("list", "", nil)
+						}
 						if i == 7 || i == 8 {
 							a.loadMemory()
 						}
@@ -511,6 +517,8 @@ func (a *App) settingsView(c *ui.Context) {
 					a.settingsWorkspaces(c)
 				case 2:
 					a.settingsRemote(c)
+				case settingsSchedulesTab:
+					a.settingsSchedules(c)
 				case settingsAgentsTab:
 					a.settingsAgents(c)
 				case 4:

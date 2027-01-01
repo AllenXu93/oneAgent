@@ -42,3 +42,30 @@ test('a late machine catalog can replace a suggestion, never an explicit Agent c
   assert.equal(selectNewEngine('claude', '', catalog), '')
   assert.equal(selectNewEngine('agy', undefined, undefined), 'agy')
 })
+
+test('withdrawing twice restores each message and preserves the text and images already being edited', async () => {
+  const { restoreComposer, queuedKey, queuedDrafts, alternateDrafts } = await import('../src/lib/composerDrafts.ts')
+  const { reconcileQueue } = await import('../src/lib/echoes.ts')
+  const login = () => true
+  const editing = { text: 'next', images: [{ uri: 'mock:next' }] }
+  const first = { text: '', images: [{ uri: 'mock:photo' }] }
+  const second = { text: 'second', images: [] }
+  saveComposerDraft(login, 's', editing)
+  queuedDrafts.write(login, queuedKey('s', 't'), first)
+  const queue = connection => reconcileQueue({ session: 's', items: [] }, 's',
+    [{ turn_id: 't', text: 'image placeholder', has_images: true }], [],
+    id => queuedDrafts.read(connection, queuedKey('s', id))).items[0]
+  assert.equal(queue(login).text, '')
+  assert.deepEqual(queue(login).images, first.images)
+  assert.equal(queue(() => true).missingImages, true)
+  let others = restoreComposer(login, 's', first, [])
+  assert.deepEqual(composerDraft(login, 's'), first)
+  others = restoreComposer(login, 's', second, others)
+  assert.deepEqual(composerDraft(login, 's'), second)
+  assert.deepEqual(others, [editing, first])
+  assert.deepEqual(alternateDrafts.read(login, 's'), others)
+  assert.equal(alternateDrafts.read(() => true, 's'), undefined)
+  others = restoreComposer(login, 's', others[0], others, true)
+  assert.deepEqual(composerDraft(login, 's'), editing)
+  assert.deepEqual(others, [first, second])
+})

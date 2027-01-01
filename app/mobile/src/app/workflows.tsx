@@ -1,14 +1,14 @@
-import { useEffect, useState } from 'react'
-import { Alert, ScrollView, Text, View } from 'react-native'
+import { useCallback, useEffect, useState } from 'react'
+import { ActivityIndicator, Alert, ScrollView, Text, View } from 'react-native'
 import { Redirect, router, useLocalSearchParams } from 'expo-router'
 import { SafeAreaView } from 'react-native-safe-area-context'
 
 import { PullRequests } from '@/components/PullRequests'
 import { WorkflowButton, WorkflowCard, WorkflowInput, useWorkflowJob, workflowLayout } from '@/components/WorkflowControls'
-import { api, refOf, type Ref } from '@/lib/api'
+import { api, refOf, type MachineInfo, type MachineStatus, type Ref } from '@/lib/api'
 import { useAuth } from '@/lib/auth'
 import { useTheme } from '@/lib/theme'
-import { localScheduleTime, type ScheduleRule, type ScheduleRun } from '@/lib/workflows'
+import { localScheduleTime, scheduleStart, scheduleStatus, type ScheduleRule, type ScheduleRun } from '@/lib/workflows'
 
 const frequencies = { once: '一次', daily: '每天', weekly: '每周' } as const
 const runState: Record<string, string> = {
@@ -46,12 +46,43 @@ function Schedules({ gateway, token, session }: { gateway: string; token: string
   const [machine, setMachine] = useState('')
   const [workspace, setWorkspace] = useState('')
   const [engine, setEngine] = useState('')
-  const [starts, setStarts] = useState('')
+  const [starts, setStarts] = useState(() => scheduleStart())
+  const [filter, setFilter] = useState('全部')
+  const [loaded, setLoaded] = useState(false)
+  const [machines, setMachines] = useState<MachineStatus[]>([])
+  const [info, setInfo] = useState<{ name: string; value: MachineInfo }>()
+  const catalog = info?.name === machine ? info.value : undefined
+  const visible = rules.filter(rule => filter === '全部' || scheduleStatus(rule) === filter)
+  const refresh = useCallback(() => {
+    void run(async () => {
+      setRules(await api.schedules(gateway, token) ?? [])
+      setSelected(undefined)
+      setLoaded(true)
+    })
+  }, [gateway, token, run])
+  useEffect(() => {
+    if (!creating || session) return
+    const controller = new AbortController()
+    void api.machines(gateway, token, controller.signal).then(rows => {
+      if (!controller.signal.aborted) setMachines(rows ?? [])
+    }).catch(() => {})
+    return () => controller.abort()
+  }, [creating, gateway, token, session])
+
+  useEffect(() => {
+    if (!creating || session || !machines.some(item => item.machine === machine)) return
+    const controller = new AbortController()
+    void api.machine(gateway, token, machine, controller.signal).then(value => {
+      if (!controller.signal.aborted) setInfo({ name: machine, value })
+    }).catch(() => {})
+    return () => controller.abort()
+  }, [creating, gateway, token, machine, machines, session])
+
   const [repeat, setRepeat] = useState<ScheduleRule['repeat']>('once')
   const zone = Intl.DateTimeFormat().resolvedOptions().timeZone
   const sessionID = session ? refOf(session) : undefined
 
-  useEffect(() => { void run(async () => setRules(await api.schedules(gateway, token))) }, [gateway, token, run])
+  useEffect(refresh, [refresh])
 
   function create() {
     void run(async () => {
@@ -67,7 +98,8 @@ function Schedules({ gateway, token, session }: { gateway: string; token: string
       setCreating(false)
       setName('')
       setPrompt('')
-      setStarts('')
+      setStarts(scheduleStart())
+      setFilter('全部')
     })
   }
 
@@ -85,35 +117,72 @@ function Schedules({ gateway, token, session }: { gateway: string; token: string
 
   return <ScrollView contentContainerStyle={workflowLayout.body} keyboardShouldPersistTaps="handled">
     <View style={workflowLayout.actions}>
-      <WorkflowButton label={creating ? '收起表单' : '新建任务'} onPress={() => setCreating(value => !value)} />
-      <WorkflowButton label="刷新" disabled={busy} onPress={() => void run(async () => setRules(await api.schedules(gateway, token)))} />
+      <WorkflowButton label={creating ? '收起表单' : '新建任务'} disabled={busy} onPress={() => setCreating(value => !value)} />
+      <WorkflowButton label="刷新" disabled={busy} onPress={refresh} />
+      {busy && <ActivityIndicator color={c.accent} />}
     </View>
     {error && <Text accessibilityRole="alert" style={{ color: c.danger }}>{error}</Text>}
     {creating && <WorkflowCard>
+      <Text style={{ color: c.text, fontSize: 17, fontWeight: '700' }}>新建定时任务</Text>
       <WorkflowInput label="任务名" value={name} onChangeText={setName} editable={!busy} />
       {sessionID ? <Text style={{ color: c.muted }}>在当前会话继续 · {session?.machine}</Text> : <>
-        <WorkflowInput label="机器" value={machine} onChangeText={setMachine} editable={!busy} />
+        <WorkflowInput label="机器" value={machine} onChangeText={value => {
+          setMachine(value); setWorkspace(''); setEngine('')
+        }} editable={!busy} />
+        <View style={workflowLayout.actions}>
+          {machines.map(item => <WorkflowButton key={item.machine} label={item.machine}
+            selected={item.machine === machine} disabled={busy} onPress={() => {
+              if (machine !== item.machine) { setMachine(item.machine); setWorkspace(''); setEngine('') }
+            }} />)}
+        </View>
         <WorkflowInput label="工作空间" value={workspace} onChangeText={setWorkspace} editable={!busy} />
+        <View style={workflowLayout.actions}>
+          {catalog?.workspaces?.map(item => <WorkflowButton key={item.key} label={item.name || item.key}
+            selected={workspace === (item.name || item.key)} disabled={busy} onPress={() => setWorkspace(item.name || item.key)} />)}
+        </View>
         <WorkflowInput label="Agent CLI" value={engine} onChangeText={setEngine} placeholder="codex" editable={!busy} />
+        <View style={workflowLayout.actions}>
+          {catalog?.clis?.filter(item => item.installed).map(item => <WorkflowButton key={item.cli} label={item.cli}
+            selected={engine === item.cli} disabled={busy} onPress={() => setEngine(item.cli)} />)}
+        </View>
       </>}
       <WorkflowInput label="发送给 Agent 的指令" value={prompt} onChangeText={setPrompt} multiline editable={!busy} />
       <WorkflowInput label={`首次运行 · ${zone}`} value={starts} onChangeText={setStarts}
         placeholder="YYYY-MM-DD HH:mm" editable={!busy} />
       <View style={workflowLayout.actions}>
-        {(Object.keys(frequencies) as ScheduleRule['repeat'][]).map(item => <WorkflowButton key={item}
-          label={frequencies[item]} selected={item === repeat} onPress={() => setRepeat(item)} />)}
+        <WorkflowButton label="一小时后" disabled={busy} onPress={() => setStarts(scheduleStart())} />
+        <WorkflowButton label="明早 9 点" disabled={busy} onPress={() => setStarts(scheduleStart(true))} />
       </View>
-      <WorkflowButton label="保存定时任务" disabled={busy || !name.trim() || !prompt.trim() || !starts.trim()} onPress={create} />
-    </WorkflowCard>}
-    {!busy && !rules.length && <Text style={{ color: c.muted }}>还没有定时任务</Text>}
-    {rules.map(rule => <WorkflowCard key={rule.id}>
-      <Text style={{ color: c.text, fontWeight: '700', fontSize: 16 }}>{rule.name}</Text>
-      <Text style={{ color: c.muted }}>{rule.machine} · {frequencies[rule.repeat]} · {rule.zone}</Text>
-      <Text style={{ color: c.muted }}>{rule.paused ? '已暂停' : rule.next_at ? '下次 · ' + new Date(rule.next_at).toLocaleString() : '没有下次运行'}</Text>
       <View style={workflowLayout.actions}>
-        <WorkflowButton label={rule.paused ? '恢复' : '暂停'} disabled={busy || !rule.next_at} onPress={() => change(rule, rule.paused ? 'resume' : 'pause')} />
-        <WorkflowButton label="运行记录" disabled={busy} onPress={() => void run(async () =>
-          setSelected({ id: rule.id, runs: await api.scheduleRuns(gateway, token, rule.id) }))} />
+        {(Object.keys(frequencies) as ScheduleRule['repeat'][]).map(item => <WorkflowButton key={item}
+          label={frequencies[item]} disabled={busy} selected={item === repeat} onPress={() => setRepeat(item)} />)}
+      </View>
+      <WorkflowButton label="保存定时任务" disabled={busy || (!sessionID && (!machine.trim() || !workspace.trim() || !engine.trim())) || !name.trim() || !prompt.trim() || !starts.trim()} onPress={create} />
+    </WorkflowCard>}
+    {loaded && <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 8 }}>
+      {['全部', '待运行', '已暂停', '已结束'].map(item => <WorkflowButton key={item}
+        label={item + ' ' + (item === '全部' ? rules.length : rules.filter(rule => scheduleStatus(rule) === item).length)}
+        selected={filter === item} onPress={() => setFilter(item)} />)}
+    </ScrollView>}
+    {loaded && !busy && !visible.length && <WorkflowCard>
+      <Text style={{ color: c.muted }}>{rules.length ? '此分类暂无任务' : '暂无定时任务，可从会话菜单安排下一次执行。'}</Text>
+    </WorkflowCard>}
+    {visible.map(rule => <WorkflowCard key={rule.id}>
+      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+        <Text style={{ flex: 1, color: c.text, fontWeight: '700', fontSize: 16 }}>{rule.name}</Text>
+        <Text style={{ color: scheduleStatus(rule) === '待运行' ? c.accent : c.muted }}>{scheduleStatus(rule)}</Text>
+      </View>
+      <Text style={{ color: c.muted }}>{frequencies[rule.repeat]} · {rule.next_at && !rule.paused ? '下次 ' : '首次 '}
+        {new Date(rule.next_at && !rule.paused ? rule.next_at : rule.starts_at).toLocaleString(undefined, { timeZone: rule.zone })} · {rule.zone}</Text>
+      <Text selectable style={{ color: c.muted }} numberOfLines={selected?.id === rule.id ? undefined : 1}>
+        {rule.session || [rule.machine, rule.workspace, rule.engine].join(' · ')}
+      </Text>
+      <Text selectable style={{ color: c.text, lineHeight: 21 }} numberOfLines={selected?.id === rule.id ? undefined : 2}>{rule.prompt}</Text>
+      <View style={workflowLayout.actions}>
+        <WorkflowButton label={rule.paused ? '恢复' : '暂停'} disabled={busy || (!rule.paused && !rule.next_at)} onPress={() => change(rule, rule.paused ? 'resume' : 'pause')} />
+        <WorkflowButton label={selected?.id === rule.id ? '收起' : '运行记录'} disabled={busy}
+          onPress={() => selected?.id === rule.id ? setSelected(undefined) : void run(async () =>
+          setSelected({ id: rule.id, runs: await api.scheduleRuns(gateway, token, rule.id) ?? [] }))} />
         <WorkflowButton label="删除" disabled={busy} danger onPress={() => change(rule, 'delete')} />
       </View>
       {selected?.id === rule.id && (selected.runs.length ? selected.runs.map(item =>
