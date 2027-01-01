@@ -55,11 +55,13 @@ func (g *Gateway) foldedHistory(w http.ResponseWriter, r *http.Request, p fleet.
 	}
 	page.Session, page.Status = row.Address, row.Status
 	turns := turnview.Build(engine.CanonicalizeWindow(page.Events), row.Model, row.Effort)
-	if p.Before == 0 {
-		page.Turns = turnview.SummarizeWithLatestReply(turns)
-	} else {
-		page.Turns = turnview.Summarize(turns)
+	// Mobile requests full answers without downloading the tools behind them.
+	// Keep compact pages for other readers and bound extra reply text per page.
+	budget := 0
+	if boolParam(r.URL.Query().Get("include_replies")) {
+		budget = 512 << 10
 	}
+	page.Turns = turnview.SummarizePage(turns, p.Before == 0, budget)
 	page.ResultSummaries = g.historyResults(ctx, p.Ref, page.Events)
 	page.Events = nil
 	writeJSON(w, http.StatusOK, page)

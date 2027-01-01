@@ -12,6 +12,7 @@ export interface SummaryRow {
   reply?: string
   reply_parts?: MessagePart[]
   reply_truncated?: boolean
+  reply_message_id?: string
   has_intermediate?: boolean
   tools?: number
   thinking?: number
@@ -38,6 +39,7 @@ export interface StoredTurn {
   blocks: {
     kind: TurnBlock['kind'] | 'compact' | 'watch' | 'writer_wait'
     ts: string
+    message_id?: string
     text?: string
     error?: string
     error_kind?: string
@@ -67,6 +69,19 @@ export function mergeSummary(history: SummaryHistory | undefined, page: SummaryP
   const overlap = history.rows.findIndex(row => row.key === rows[0].key && row.order === rows[0].order)
   if (overlap <= 0) return fresh
   return { ...fresh, rows: [...history.rows.slice(0, overlap), ...rows], before: history.before }
+}
+
+// An older gateway can only return the whole turn. Keep just its final
+// answer so scrolling through history never retains tool logs or opens them.
+export function completeReply(row: SummaryRow, detail: StoredTurn): SummaryRow {
+  const block = detail.blocks?.findLast(b => b.kind === 'assistant')
+  const reply = block?.text?.trim() ? block.text
+    : block?.parts?.flatMap(p => p.type === 'text' && p.text ? [p.text] : []).join('\n')
+  if (detail.key !== row.key || !block || !reply?.trim() ||
+    (row.reply_message_id && block.message_id && row.reply_message_id !== block.message_id)) {
+    throw new Error('未找到完整回复')
+  }
+  return { ...row, reply, reply_parts: block.parts, reply_truncated: false }
 }
 
 function folded(row: SummaryRow): Turn {
