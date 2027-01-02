@@ -744,3 +744,9 @@ func degradeRequest(req Request, caps Capabilities) Request {
 func (req Request) bypassPermissions() bool {
 	return req.UnsafeBypass && !req.Interactive && !req.NoTools
 }
+
+// Resume alone also covers later turns of oneAgent-created sessions.
+// Only an adopted thread with no explicit override uses the native policy.
+func (req Request) useNativePermissions() bool {
+	return req.NativePermissions && req.Resume != "" && !req.Fork && !req.Interactive && !req.NoTools && !req.UnsafeBypass
+}

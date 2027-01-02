@@ -84,3 +84,28 @@ func TestStoppedApprovalRetainsDefaultOrigin(t *testing.T) {
 		}
 	}
 }
+
+func TestAdoptedACPApprovalMode(t *testing.T) {
+	for _, name := range []string{"agy", "grok"} {
+		s := Session{Engine: name, NativeID: "original", ResumedFrom: "original"}
+		if s.ApprovalMode() != "native" {
+			t.Fatalf("%s: %s", name, s.ApprovalMode())
+		}
+		for _, mode := range []string{"interactive", "bypass", "default"} {
+			if err := s.SessionSettings.SetApproval(name, mode); err != nil {
+				t.Fatal(err)
+			}
+			want := mode
+			if mode == "default" {
+				want = "native"
+			}
+			if s.ApprovalMode() != want {
+				t.Fatalf("%s: got %s, want %s", name, s.ApprovalMode(), want)
+			}
+		}
+		s.ManagedDefaults = true
+		if s.ApprovalMode() != "default" {
+			t.Fatal("managed defaults changed")
+		}
+	}
+}

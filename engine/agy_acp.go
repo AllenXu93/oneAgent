@@ -98,7 +98,9 @@ func startAgyACP(ctx context.Context, req Request, sink Sink) (*Turn, error) {
 	}
 	dirReq := req
 	dirReq.WorkspaceRules, dirReq.RuntimeContext = "", ""
-	interactive := req.Interactive && !req.NoTools
+	// Native ACP may ask for permission even without an explicit
+	// interactive override. Forward the request without changing the mode.
+	interactive := (req.Interactive || req.useNativePermissions()) && !req.NoTools
 	args := []string{"acp"}
 	if req.bypassPermissions() {
 		args = append(args, "--dangerously-skip-permissions")

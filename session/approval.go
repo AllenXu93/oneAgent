@@ -23,7 +23,7 @@ func (s Session) ApprovalMode() string {
 		return "interactive"
 	case s.UnsafeBypass:
 		return "bypass"
-	case s.nativePermissions() && (s.Engine == "codex" || s.Engine == "claude"):
+	case s.nativePermissions() && (s.Engine == "codex" || s.Engine == "claude" || s.Engine == "agy" || s.Engine == "grok"):
 		return "native"
 	default:
 		return "default"
