@@ -33,6 +33,7 @@ export interface TurnBlock {
   watch?: SessionWatch
   display?: PromptDisplay
   kind: TurnBlockKind
+  position?: number
   time: string
   text?: string
   parts?: MessagePart[]
@@ -48,7 +49,6 @@ export interface Turn {
   id?: string
   /** The events this turn was built from, for reuse across pushes. */
   events: TranscriptEvent[]
-  summary?: import('./summary').SummaryRow
   blocks: TurnBlock[]
   running: boolean
   started: string
@@ -100,7 +100,8 @@ function blockOf(event: TranscriptEvent, tools: Map<string, TurnBlock>): TurnBlo
       const watch = event.user_display?.watch ?? legacyWatch(event.text)
       if (watch) return { kind: 'watch', time, watch }
       if (!event.text?.trim() && !event.parts?.length) return null
-      return { kind: 'user', time, text: event.text, parts: event.parts, ...(event.user_display && { display: event.user_display }) }
+      return { kind: 'user', time, text: event.text, parts: event.parts,
+        ...(event.position && { position: event.position }), ...(event.user_display && { display: event.user_display }) }
     }
 
     case 'assistant':

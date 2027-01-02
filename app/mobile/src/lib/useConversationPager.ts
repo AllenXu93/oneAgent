@@ -1,7 +1,7 @@
 import { useLayoutEffect, useRef, useState, type RefObject } from 'react'
 import type { FlatList, LayoutChangeEvent, NativeScrollEvent, NativeSyntheticEvent, ViewInstance } from 'react-native'
 
-import { maxPagerHeight, pagerButtonsHeight, pageOffset, previousInput, type PagerTurn } from './conversationPaging'
+import { maxPagerHeight, pagerButtonsHeight, pageOffset, previousInput, previousPageInput, type PagerTurn } from './conversationPaging'
 
 interface Options<Item> {
   listRef: RefObject<FlatList<Item> | null>
@@ -31,7 +31,7 @@ export function useConversationPager<Item extends { key: string }>({
   const target = useRef<{ key: string; attempts: number } | null>(null)
   const viewport = useRef<ViewInstance>(null)
   const [promptRefs] = useState(() => new Map<string, ViewInstance>())
-  const pendingHistory = useRef<{ before: number; firstKey: string } | null>(null)
+  const pendingHistory = useRef<{ before: number; firstKey: string; firstPosition?: number } | null>(null)
   const align = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
 
   function cancelJump() {
@@ -151,7 +151,7 @@ export function useConversationPager<Item extends { key: string }>({
       else jumpToTurn(input.index, input.key)
     } else if (hasOlder && turns.length) {
       beginReading()
-      pendingHistory.current = { before, firstKey: turns[0].key }
+      pendingHistory.current = { before, firstKey: turns[0].key, firstPosition: turns[0].events?.[0]?.position }
       void loadOlder()
     }
   }
@@ -164,9 +164,7 @@ export function useConversationPager<Item extends { key: string }>({
     if (!olderError && pending.before === before) return
     pendingHistory.current = null
     if (olderError) return
-    const boundary = turns.findIndex(turn => turn.key === pending.firstKey)
-    if (boundary <= 0) return
-    const input = previousInput(turns.slice(0, boundary), boundary, () => undefined)
+    const input = previousPageInput(turns, pending.firstKey, pending.firstPosition)
     if (input) jumpToTurn(input.index, input.key)
   })
 

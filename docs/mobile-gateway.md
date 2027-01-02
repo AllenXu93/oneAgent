@@ -70,6 +70,8 @@ TLS 保护到连接终止点的传输，网关可以读取正文。会话级加�
 
 ## 3. API（Phase 0）
 
+手机会话正文只使用消息事件。实时订阅和历史分页共用同一份事件记录，默认按 200 条存储事件分窗，`previous_cursor` 用于继续向前读取。单条消息正文和附件不使用 `view=summary` 的预览或预算。工具调用在手机本地折叠，展开时可用 `view=turn` 读取该轮的工具详情，不能用详情覆盖已显示的正文。
+
 常规 API 和原生客户端的 WebSocket 使用 `Authorization: Bearer <token>`。`/healthz` 可匿名访问。浏览器使用同源的 `/v1/stream/browser`，网关检查 Origin 和子协议，在 5 秒内只接收一条不超过 8 KiB 的认证文本帧 `{"token":"…"}`。认证通过后才允许订阅。URL 和子协议中均不包含令牌。反向代理须转发 WebSocket 升级头，并保留原始 Host。
 
 | 方法与路径 | 作用 | 权限 |
@@ -81,7 +83,7 @@ TLS 保护到连接终止点的传输，网关可以读取正文。会话级加�
 | `GET /v1/sessions/{ref}` | 单会话 | read |
 | `GET /v1/sessions/{ref}/cost` | 该会话按网关注价表汇总的调用、token、缓存命中与费用 | read |
 | `GET /v1/sessions/{ref}/events?view=summary` | 按完整轮次返回 `turns`，`tail` 默认 20 轮，最多 50 轮。用 `previous_cursor` 作为下一次的 `before`，失效返回 409。首页保留最近一条完整回复。可选 `include_replies=true`，每页另用 512 KiB 按从新到旧的顺序保留完整回复及其内容片段。`reply_truncated=true` 表示仍需按轮次补读。此游标与实时订阅独立 | read |
-| `GET /v1/sessions/{ref}/events?view=turn&turn_key=…` | 按摘要行的 `key` 返回单轮 `turn` 和完整消息块 | read |
+| `GET /v1/sessions/{ref}/events?view=turn&turn_key=…` | 按轮次的 `key` 返回单轮 `turn` 和完整消息块 | read |
 | `GET /v1/sessions/{ref}/events` | transcript，`view=chat|full|raw`，`after`/`tail` 游标；`all=true` 忽略默认的 200 条上限 | read |
 | `GET /v1/sessions/{ref}/file?path=…` | 只读预览会话工作目录内的一个文件；路径由源机器按会话 CWD 校验，文本最多 256 KiB，图片（png/jpeg/gif/webp）最多 8 MiB | read |
 | `POST /v1/sessions/{ref}/turns/{turn_id}/result` | 读取轮次摘要、分页改动、单文件补丁、图片快照或已发布产物 | read |
@@ -201,7 +203,7 @@ ca = "/path/to/gateway.pem"        # 可选：自签证书
 
 ### 会话回调与跳转
 
-桌面与网关通过 `engine.WatchNotice` 识别监听消息。实时消息保留原文并提供 `user_display.watch`。历史摘要的 `steers[].watch` 和详情的 `blocks[].watch` 携带目标会话、轮次、状态及多行错误，`after_reply` 保留回调与最终回复的先后关系。手机在正文里展示可点击的卡片。旧摘要只带 `watch: ` 提示时，手机对可见行补读详情。
+桌面与网关通过 `engine.WatchNotice` 识别监听消息。实时消息保留原文并提供 `user_display.watch`。历史摘要的 `steers[].watch` 和详情的 `blocks[].watch` 携带目标会话、轮次、状态及多行错误，`after_reply` 保留回调与最终回复的先后关系。手机在正文里展示可点击的卡片。手机默认会话从事件的 `user_display.watch` 读取回调，旧网关可从原始通知文本识别。
 
 `GET /v1/sessions/{ref}/resolve` 需要读取权限，返回一个可访问的会话。查询参数二选一。
 

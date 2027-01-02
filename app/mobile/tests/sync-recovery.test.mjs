@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { refOf } from '../src/lib/api.ts'
 import { busyMessage, rejectedMessage, waitingMessage } from '../src/lib/sendFailure.ts'
-import { detailBlocks, mergeSummary, summaryTurns } from '../src/lib/summary.ts'
+import { detailBlocks } from '../src/lib/turnDetail.ts'
 import { buildTurns, turnParts } from '../src/lib/turns.ts'
 import { applyTranscript, needsWindowReload } from '../src/lib/transcript.ts'
 import { component } from './component.mjs'
@@ -51,18 +51,14 @@ test('explicit writer rejection is actionable without exposing CLI flags, run id
   assert.match(rejectedMessage('machine is offline'), /离线/)
 })
 
-test('writer waits stay distinct from failures across stream, summary and expanded detail', () => {
+test('writer waits stay distinct from failures across events and expanded detail', () => {
   const raw = 'engine: session is in use by another writer'
   const [live] = buildTurns([
     { type: 'notice', kind: 'writer_busy', text: 'worker waiting' },
     { type: 'error', error_kind: 'busy', text: 'untranslated' },
   ], 'incomplete')
-  const history = mergeSummary(undefined, { next_cursor: 5, turns: [
-    { key: 'id:x', order: 1, notices: ['writer_wait', 'error: ' + raw] },
-  ] })
-  const [folded] = summaryTurns(history, [], 5)
   const expanded = detailBlocks({ blocks: [{ kind: 'writer_wait' }, { kind: 'error', error: raw }] })
-  for (const blocks of [live.blocks, folded.blocks, expanded]) {
+  for (const blocks of [live.blocks, expanded]) {
     assert.equal(blocks[0].waitingForWriter, true)
     assert.equal(blocks[0].text, waitingMessage)
     assert.equal(blocks[1].writerConflict, true)

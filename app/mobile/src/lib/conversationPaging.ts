@@ -26,7 +26,11 @@ export function turnAtPosition(y: number, height: number, count: number) {
   return Math.max(0, Math.min(count - 1, Math.round(fraction * (count - 1))))
 }
 
-export type PagerTurn = { key: string; blocks: readonly { kind: string }[] }
+export type PagerTurn = {
+  key: string
+  events?: readonly { position?: number }[]
+  blocks: readonly { kind: string; position?: number }[]
+}
 
 // A turn can have several user messages, including image-only steers.
 export function inputKey(turn: string, ordinal: number) {
@@ -46,4 +50,17 @@ export function previousInput(turns: readonly PagerTurn[], first: number, top: (
       if (y !== undefined ? y < -1 : i < first) return { index: i, key, y }
     }
   }
+}
+
+// An event page may start in the middle of a turn. Its earlier prompts
+// belong to this prepend too, but a new steer arriving at the tail does not.
+export function previousPageInput(turns: readonly PagerTurn[], firstKey: string, firstPosition?: number) {
+  const boundary = turns.findIndex(turn => turn.key === firstKey)
+  if (boundary < 0) return
+  const earlier = turns.slice(0, boundary)
+  if (firstPosition) {
+    const blocks = turns[boundary].blocks.filter(block => block.position && block.position < firstPosition)
+    earlier.push({ key: firstKey, blocks })
+  }
+  return previousInput(earlier, earlier.length, () => undefined)
 }

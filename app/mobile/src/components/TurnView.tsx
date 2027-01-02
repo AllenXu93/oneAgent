@@ -20,7 +20,7 @@ import {
 import { inputKey } from '@/lib/conversationPaging'
 import type { TranscriptEvent } from '@/lib/api'
 import { useSingleFlight } from '@/lib/polling'
-import { detailBlocks, type StoredTurn, type SummaryRow } from '@/lib/summary'
+import { detailBlocks, type StoredTurn } from '@/lib/turnDetail'
 import { clock, statusLabel } from '@/lib/format'
 import type { DraftImage } from '@/lib/imageDrafts'
 import type { TurnResult } from '@/lib/results'
@@ -316,8 +316,8 @@ function StepRow({ block, turnID }: { block: TurnBlock; turnID?: string }) {
 // Trace is the turn's one fold. Its header is the status line, and opening it
 // shows the work under the header, before the answer; the bottom-left button
 // and the header change the same state, so a turn cannot be half open.
-function Trace({ turn, hidden, expand, detailState }: {
-  turn: Turn; hidden: TurnBlock[]; expand?: () => void; detailState: string
+function Trace({ turn, hidden, loadDetail }: {
+  turn: Turn; hidden: TurnBlock[]; loadDetail?: (key: string, signal: AbortSignal) => Promise<StoredTurn>
 }) {
   const { c } = useTheme()
   const [open, setOpen] = useState(false)
@@ -331,7 +331,25 @@ function Trace({ turn, hidden, expand, detailState }: {
   }, [turn.running])
 
   const elapsed = elapsedLabel(turn.started, turn.finished, turn.running)
-  const foldable = !!expand || hidden.length > 0
+  const foldable = hidden.length > 0
+  // Only the expanded trace uses tool input/output. It cannot replace the
+  // prompts, attachments or reply rendered from the event stream.
+  const [detail, setDetail] = useState<{ events: TranscriptEvent[]; steps: TurnBlock[] }>()
+  const steps = detail && sameEvents(detail.events, turn.events) ? detail.steps : undefined
+  const canExpand = !turn.running && !!loadDetail && !steps && hidden.some(block => block.kind === 'tool')
+  const expand = useSingleFlight(turn.events, canExpand, async signal => {
+    if (!loadDetail) return
+    try {
+      const full = await loadDetail(turn.key, signal)
+      if (signal.aborted) return
+      const blocks = detailBlocks(full)
+      const extra = turnParts({ ...turn, blocks }).hidden
+      if (extra.length) setDetail({ events: turn.events, steps: extra })
+    } catch {
+      // Offline or unavailable detail: the current page still has local steps.
+    }
+  })
+  const shown = steps ?? hidden
   const running = turn.running
   const latest = turn.blocks[turn.blocks.length - 1]
   const waiting = running && latest?.waitingForWriter ? latest.text : undefined
@@ -347,17 +365,18 @@ function Trace({ turn, hidden, expand, detailState }: {
 
   const runningText = runningTool ? toolText(runningTool) : ''
   const duration = elapsed ? `用时 ${elapsed}` : ''
-  const overview = turn.summary
-  const prompt = overview?.reply_truncated ? '查看完整回复' : overview?.tools ? `查看 ${overview.tools} 次工具调用` : '查看运行步骤'
-  const status = expand ? detailState || prompt : waiting ?? (running ? ['正在执行…', duration].filter(Boolean).join(' · ') : duration || '运行步骤')
+  const status = waiting ?? (running ? ['正在执行…', duration].filter(Boolean).join(' · ') : duration || '运行步骤')
   return (
     <View style={styles.trace}>
       <Pressable
-        onPress={expand ? () => { setOpen(!overview?.reply_truncated); expand() } : foldable ? () => setOpen((value) => !value) : undefined}
+        onPress={foldable ? () => {
+          if (!open && canExpand) void expand()
+          setOpen(!open)
+        } : undefined}
         style={({ pressed }) => [styles.traceHead, pressed && { backgroundColor: c.pressed }]}
         accessible={foldable}
         accessibilityRole={foldable ? 'button' : undefined}
-        accessibilityState={foldable ? { expanded: open && !expand } : undefined}
+        accessibilityState={foldable ? { expanded: open } : undefined}
       >
         {running && !waiting
           ? <ActivityIndicator size="small" color={c.running} />
@@ -377,18 +396,18 @@ function Trace({ turn, hidden, expand, detailState }: {
             size={14}
             color={c.muted}
             strokeWidth={1.8}
-            style={{ transform: [{ rotate: open && !expand ? '90deg' : '0deg' }] }}
+            style={{ transform: [{ rotate: open ? '90deg' : '0deg' }] }}
           />
         ) : null}
       </Pressable>
-      {open && foldable && !expand ? (
+      {open && foldable ? (
         <View style={[styles.traceBody, { borderColor: c.border }]}>
           <Text style={[styles.stepsLabel, { color: c.muted }]}>
-            {stepsLabel(hidden)}
+            {stepsLabel(shown)}
           </Text>
           <ScrollView style={styles.steps} nestedScrollEnabled>
             <View style={{ gap: 1 }}>
-              {hidden.map((block, index) => (
+              {shown.map((block, index) => (
                 <StepRow key={block.tool?.callId || `${block.kind}-${index}`} block={block} turnID={turn.id} />
               ))}
             </View>
@@ -504,44 +523,17 @@ function ScheduledTask({ task }: { task: NonNullable<Turn['scheduled']> }) {
   )
 }
 
-function TurnRowBase({ turn: source, result, loadDetail, loadReply, promptRefs }: {
+function TurnRowBase({ turn, result, loadDetail, promptRefs }: {
   promptRefs?: PromptRefs
   turn: Turn
   result?: TurnResult
-  loadDetail?: (row: SummaryRow, signal: AbortSignal) => Promise<StoredTurn | undefined>
-  loadReply?: boolean
+  loadDetail?: (key: string, signal: AbortSignal) => Promise<StoredTurn>
 }) {
-  const [loaded, setLoaded] = useState<Turn>()
-  const [detailState, setDetailState] = useState('')
-  const turn = loaded && source.summary && loaded.summary === source.summary ? loaded : source
-  const row = turn.summary
-  const expandable = !!(turn === source && loadDetail && row &&
-    (row.tools || row.thinking || row.notices?.length || row.has_intermediate || row.reply_truncated))
-  const readDetail = useSingleFlight(row ?? source.key, expandable, async signal => {
-    if (!loadDetail || !row) return
-    setDetailState(row.reply_truncated ? '正在加载完整回复…' : '正在加载…')
-    try {
-      const detail = await loadDetail(row, signal)
-      if (!signal.aborted) {
-        if (detail) setLoaded({ ...source, blocks: detailBlocks(detail) })
-        setDetailState('')
-      }
-    } catch {
-      if (!signal.aborted) setDetailState('加载失败，点击重试')
-    }
-  })
-  // The list mounts offscreen rows too. Only start a fallback read for
-  // a visible preview. A tap during the read joins the same request.
-  useEffect(() => {
-    if (loadReply) void readDetail()
-  }, [loadReply, readDetail])
-  const expand = expandable ? readDetail : undefined
   const parts = useMemo(() => turnParts(turn), [turn])
   const at = traceAt(turn, parts.hidden, parts.final)
-  const trace = <Trace key="trace" turn={turn} hidden={parts.hidden} expand={expand} detailState={detailState} />
+  const trace = <Trace key="trace" turn={turn} hidden={parts.hidden} loadDetail={loadDetail} />
   const rows: ReactNode[] = []
-  // Hidden tool calls can disappear when the settled summary replaces a
-  // live turn. They must not change the keys of messages around them.
+  // Tool updates must not change the keys of the surrounding messages.
   const shownImages = new Set<string>()
   for (const block of parts.visible) {
     for (const part of block.parts ?? []) {
@@ -573,7 +565,7 @@ function TurnRowBase({ turn: source, result, loadDetail, loadReply, promptRefs }
               turnID={turnID}
               result={turnID ? result : undefined}
               shownImages={shownImages}
-              copyAction={replyText && !(expand && row?.reply_truncated) ? <MessageActions text={replyText} label="复制回复" /> : undefined}
+              copyAction={replyText ? <MessageActions text={replyText} label="复制回复" /> : undefined}
               stamp={clock(block.time)}
               canShare={!turn.running}
             />
@@ -599,7 +591,7 @@ function TurnRowBase({ turn: source, result, loadDetail, loadReply, promptRefs }
 export const TurnRow = memo(
   TurnRowBase,
   (prev, next) =>
-    prev.promptRefs === next.promptRefs && prev.loadDetail === next.loadDetail && prev.loadReply === next.loadReply && prev.turn.summary === next.turn.summary &&
+    prev.promptRefs === next.promptRefs && prev.loadDetail === next.loadDetail &&
     prev.turn.running === next.turn.running && prev.result === next.result && sameEvents(prev.turn.events, next.turn.events),
 )
 

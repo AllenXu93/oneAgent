@@ -332,3 +332,15 @@ test('a temporary shrink while paging cannot pull the reader to the end on reflo
   assert.equal(atBottomRef.current, false)
   assert.deepEqual(calls, [2000, 1464])
 })
+
+test('long press across event pages prefers earlier inputs in the same turn over older turns or a new steer', () => {
+  const older = { key: 'older', blocks: [{ kind: 'user', position: 3 }] }
+  const same = { key: 'current', blocks: [
+    { kind: 'user', position: 4 }, { kind: 'user', position: 8 }, { kind: 'assistant' }, { kind: 'user', position: 42 },
+  ] }
+  assert.equal(paging.previousPageInput([older, same], 'current', 15).key, '1:current')
+  assert.equal(paging.previousPageInput([same], 'current', 8).key, '0:current')
+  assert.equal(paging.previousPageInput([older, same], 'current', 4).key, '0:older')
+  assert.equal(paging.previousPageInput([same], 'current', 4), undefined)
+  assert.equal(paging.previousPageInput([older], 'current', 15), undefined)
+})

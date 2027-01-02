@@ -2,7 +2,7 @@ import { decompress } from 'zstdify/decompress'
 import { sessionCodec, type Checkpoint } from '../../../../shared/session-wire.ts'
 
 import type { ReviewRequest, ScheduleRule, ScheduleRun, ShareOptions, ShareSnapshot } from './workflows'
-import type { StoredTurn, SummaryPage } from './summary'
+import type { StoredTurn } from './turnDetail'
 import type { CompletionPage, DeviceRegistration } from './completions'
 import type { MessagePart, ResultContent, ResultQuery, TurnResult } from './results'
 
@@ -597,14 +597,6 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(at ? { at } : {}),
     }, 10_000)
-  },
-
-  async summary(gateway: string, token: string, ref: Ref, before: number, signal: AbortSignal) {
-    const page = await request<SummaryPage & { events?: TranscriptEvent[] }>(
-      gateway, token, sessionPath(ref) + '/events' + query({ view: 'summary', include_replies: true, tail: 20, before: before || undefined }), { signal },
-    )
-    if (!page.turns && Array.isArray(page.events)) throw new ApiError('网关不支持轮次摘要', 501)
-    return page
   },
 
   async turn(gateway: string, token: string, ref: Ref, key: string, signal: AbortSignal) {
