@@ -537,6 +537,7 @@ func (a *App) applyWindowFrame(feed *conversationFeed, key string, page source.C
 		feed.idle = false
 	}
 	if page.Revoked {
+		a.closeTrace()
 		a.dropPendingDeltas(feed)
 		feed.resetSummaryState()
 		feed.earlier, feed.recent, feed.paging = nil, nil, false
@@ -605,6 +606,9 @@ func (a *App) applyWindowFrame(feed *conversationFeed, key string, page source.C
 	}
 	if page.Status != "" && !page.Cached {
 		row.Status = page.Status
+	}
+	if tr := a.tracePane; tr != nil && tr.session.Key == key && (page.Reset || len(page.Events) > 0) {
+		tr.changed = true
 	}
 	// A window that only grew at its end folds into the live turn in place.
 	// A turn boundary, a reset, paging, or an event the live turn cannot hold

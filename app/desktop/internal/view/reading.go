@@ -98,6 +98,7 @@ func (a *App) composerDraftKey() string {
 // A task recipient can change while the draft still belongs to the session
 // where it was written. Opening a conversation from the sidebar restores its own draft.
 func (a *App) openSessionWithDraft(key string, keepDraft bool) {
+	a.closeTrace()
 	a.completions.searchTarget = false
 	a.closeBoard()
 	if key == "" {

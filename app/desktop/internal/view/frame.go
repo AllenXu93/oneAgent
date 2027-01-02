@@ -19,6 +19,9 @@ func (a *App) View(c *ui.Context) {
 		// with go posted since the last frame, so this one reads it.
 		a.drainMain()
 	}
+	if a.tracePane != nil && !a.traceCurrent(a.tracePane) {
+		a.closeTrace()
+	}
 	if p := a.suggestion; p != nil && !a.suggestionEligible(p.key) {
 		a.dismissSuggestion()
 	}
@@ -515,6 +518,8 @@ func (a *App) main(c *ui.Context) {
 		}
 		if a.reviews.overview.NativeID != "" {
 			a.reviewOverview(c)
+		} else if a.tracePane != nil {
+			a.traceView(c, a.tracePane)
 		} else {
 			a.conversation(c)
 			// Prefetch after the transcript has consumed this frame's result

@@ -46,7 +46,11 @@ func (a *App) sendWith(text string, steer bool) bool {
 			return a.draft == ""
 		}
 	}
-	return a.sendDraft(text, steer, nil)
+	sent := a.sendDraft(text, steer, nil)
+	if sent {
+		a.closeTrace()
+	}
+	return sent
 }
 
 func (a *App) sendAnnotation(quote draftQuote) bool {

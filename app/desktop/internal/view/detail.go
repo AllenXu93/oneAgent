@@ -75,7 +75,8 @@ func (a *App) header(c *ui.Context) {
 		// an open ··· menu keeps them on screen so its anchor stays put.
 		controls := func(bar ui.Element) {
 			showIcons := !a.headerAutoHide || bar.Hovered() || a.pickOpen == "header-more" || a.paper.panel.open
-			if a.reviews.overview.NativeID == "" && a.toolbox.docked {
+			a.traceSwitch(c, width)
+			if a.tracePane == nil && a.reviews.overview.NativeID == "" && a.toolbox.docked {
 				a.toolboxButton(c)
 			}
 			a.headerIcons(c, showIcons, width < 700)

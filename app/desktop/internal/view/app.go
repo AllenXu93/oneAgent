@@ -33,6 +33,7 @@ const (
 // App is the window's state.
 type App struct {
 	tabs        sessionTabs
+	tracePane   *sessionTrace
 	btw         *btwQuestion
 	reviews     reviewState
 	src         source.Source
