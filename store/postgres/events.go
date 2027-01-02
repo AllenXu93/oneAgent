@@ -107,6 +107,12 @@ func (s *Store) ReadTurnWindow(ctx context.Context, ref store.Ref, before int64,
 		return page, err
 	}
 	page.Events = events
+	page.TurnCursors = make(map[int]int64)
+	for i, e := range events {
+		if _, ok := page.TurnCursors[e.TurnOrder]; !ok {
+			page.TurnCursors[e.TurnOrder] = ids[i]
+		}
+	}
 	if turns.first > 1 {
 		page.HasEarlier, page.Previous = true, ids[0]
 	}

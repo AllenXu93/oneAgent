@@ -385,6 +385,9 @@ func (a *App) applyLoadedTurn(feed *conversationFeed, turnKey string, turn *turn
 		feed.loadedTurns = map[string]*model.Turn{}
 	}
 	feed.loadedTurns[turnKey] = turn
+	if slices.ContainsFunc(current.Blocks, func(b *model.Block) bool { return b.Steps != nil }) {
+		return
+	}
 	a.rebuildSummaryDetail(feed, nil)
 }
 

@@ -1,11 +1,20 @@
 <script lang="ts">
-  import type { Snippet } from 'svelte'
+  import { untrack, type Snippet } from 'svelte'
+  import { api } from './api'
+  import { conversationEvents, mergeSummary, type Message, type SummaryHistory } from '../../../../shared/conversation-summary.ts'
+  import StepDetails from './StepDetails.svelte'
+  import MessageImage from './MessageImage.svelte'
   import type { TranscriptEvent } from './api'
   import type { DraftQuote } from './draft-quote'
   import { clock, toolState } from './format'
   import { renderMarkdown } from './markdown'
 
-  let { events, drafts = [], sessionKey, quotes, annotationPanel, openAnchor, oncomment, onquote, oncomments }: {
+  let { events: live, token, ordered, cursor, running, historyUpdated, drafts = [], sessionKey, quotes, annotationPanel, openAnchor, oncomment, onquote, oncomments }: {
+    token: string
+    ordered: boolean
+    cursor: number
+    running: boolean
+    historyUpdated: () => void
     events: TranscriptEvent[]
     drafts?: TranscriptEvent[]
     sessionKey: string
@@ -16,7 +25,54 @@
     onquote: (anchor: string, text: string) => void
     oncomments: (anchor: string) => void
   } = $props()
+  let history = $state.raw<SummaryHistory>()
+  let olderBusy = $state(false)
+  let olderError = $state(false)
   let transcript: HTMLDivElement
+  let events: (TranscriptEvent & Pick<Message, 'steps' | 'turn_key'>)[] = $derived(ordered ? conversationEvents(history, live, cursor, running) : live)
+  let olderRequest: AbortController | undefined
+
+  $effect(() => {
+    // Reset page state and cancel pagination on scope changes.
+    void sessionKey
+    void ordered
+    void token
+    history = undefined
+    olderBusy = olderError = false
+    return () => { olderRequest?.abort() }
+  })
+
+  // Refresh only when a turn settles, never for each delta.
+  const settled = $derived(running ? undefined : cursor)
+  $effect(() => {
+    if (!ordered) return
+    const current = settled
+    if (current === undefined && untrack(() => history)) return
+    const request = new AbortController()
+    api.summary(token, sessionKey, 0, request.signal).then(page => {
+      if (request.signal.aborted || !page.ordered) return
+      history = mergeSummary(history, page)
+      historyUpdated()
+    }).catch(() => { /* The event watch stays usable on older gateways. */ })
+    return () => request.abort()
+  })
+
+  async function older() {
+    const before = history?.before
+    if (!before || olderBusy) return
+    const request = olderRequest = new AbortController()
+    olderBusy = true
+    olderError = false
+    try {
+      const page = await api.summary(token, sessionKey, before, request.signal)
+      if (!request.signal.aborted && history?.before === before) history = mergeSummary(history, page, before)
+    } catch {
+      if (!request.signal.aborted) olderError = true
+    } finally {
+      if (!request.signal.aborted) olderBusy = false
+    }
+  }
+
   let selection = $state<{ index: number; text: string } | null>(null)
   let menu = $state<{ anchor: string; text: string; x: number; y: number } | null>(null)
   let menuElement = $state<HTMLDivElement>()
@@ -75,7 +131,7 @@
 
   let usage = $derived.by(() => {
     const total = { calls: 0, input: 0, output: 0, cacheRead: 0 }
-    for (const event of events) {
+    for (const event of live) {
       if (!event.usage) continue
       total.calls += 1
       total.input += event.usage.input ?? 0
@@ -130,18 +186,37 @@
       <button type="button" onclick={copyText}>复制</button>
     </div>
   {/if}
-  {#each events as event, index (index)}
-    {@const html = event.type === 'assistant' ? renderMarkdown(event.text ?? '') : ''}
-    {#if event.type === 'user'}
-      <div class="msg user">
-        <div class="bubble" data-annotation-message={index}>{event.text}</div>
+  {#if history?.before}
+    <button type="button" disabled={olderBusy} onclick={older}>{olderBusy ? '加载中…' : olderError ? '重试加载更早消息' : '加载更早消息'}</button>
+  {/if}
+  {#each events as event, index (event.message_id || (event.steps ? JSON.stringify([event.turn_key, event.steps.from]) : index))}
+    {#if event.steps && event.turn_key}
+      <StepDetails {token} {sessionKey} turn={event.turn_key} group={event.steps} />
+    {:else if event.type === 'user' || event.type === 'assistant'}
+      {@const user = event.type === 'user'}
+      {@const display = event.user_display}
+      {@const parts = display?.parts ?? event.parts}
+      {@const body = display?.text ?? event.text ?? ''}
+      <div class="msg" class:user class:assistant={!user}>
+        <div class:bubble={user} class:md={!user} data-annotation-message={index}>
+          {#if display?.watch}
+            {display.watch.session} · {display.watch.status} {display.watch.error ?? ''}
+          {:else}
+            {#if !parts?.some(part => part.type === 'text' && part.text)}
+              {#if user}{body}{:else}{@html renderMarkdown(body)}{/if}
+            {/if}
+            {#each parts ?? [] as part}
+              {#if part.type === 'image'}
+                {#if part.attachment_id}<MessageImage {token} {sessionKey} id={part.attachment_id} />{:else}图片暂不可用{/if}
+              {:else if user}{part.text ?? ''}{:else}{@html renderMarkdown(part.text ?? '')}{/if}
+            {/each}
+            {#each display?.files ?? [] as file}<div>{file}</div>{/each}
+          {/if}
+        </div>
         {@render messageMeta(event, index)}
       </div>
-    {:else if event.type === 'assistant'}
-      <div class="msg assistant">
-        <div class="md" data-annotation-message={index}>{@html html}</div>
-        {@render messageMeta(event, index)}
-      </div>
+    {:else if event.kind === 'agent_action' || event.kind === 'agent_action_resolved'}
+      <!-- Active requests are handled by the originating agent. -->
     {:else if event.type === 'thinking'}
       <details class="thinking">
         <summary>思考</summary>

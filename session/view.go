@@ -17,11 +17,8 @@ const (
 	ViewChat View = "chat"
 	// ViewFull is everything stored, with thinking and the tools' input and output.
 	ViewFull View = "full"
-	// ViewSummary is the transcript's turns folded to their summaries: the
-	// prompt, the start of the reply, notices and counts, without blocks. A
-	// shell renders its rows from these and asks for one turn's blocks with
-	// ViewTurn when a row is opened. It is not a projection of events, so a
-	// caller folds it with turnview rather than passing it to Project.
+	// ViewSummary uses turnview for ordered conversation blocks or legacy
+	// compact previews. ViewTurn supplies execution details on demand.
 	ViewSummary View = "summary"
 	// ViewTurn is one turn's blocks, named by the request's turn key.
 	ViewTurn View = "turn"

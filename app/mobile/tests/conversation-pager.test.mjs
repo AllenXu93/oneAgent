@@ -6,7 +6,7 @@ import { component } from './component.mjs'
 
 const paging = component('lib/conversationPaging.ts', {})
 
-function pagerFixture(contentFirst = false, firstTurn = 0) {
+function pagerFixture(contentFirst = false, firstTurn = 0, hasOlder = true) {
   const { useConversationPager } = component('lib/useConversationPager.ts', { './conversationPaging': paging })
   const calls = []
   const atBottomRef = { current: true }
@@ -21,7 +21,7 @@ function pagerFixture(contentFirst = false, firstTurn = 0) {
   function Probe() {
     pager = useConversationPager({
       listRef: { current: list }, turns, firstTurn, before: 50, userMovedRef, atBottomRef, view: 'default',
-      setNewAt: () => {}, hasOlder: true, olderError: '', loadOlder: async () => calls.push('older'),
+      setNewAt: () => {}, hasOlder, olderError: '', loadOlder: async () => calls.push('older'),
     })
     return null
   }
@@ -287,4 +287,69 @@ test('a new drag cancels pending input alignment and the oldest visible input re
   oldest.promptRefs.set('0:turn-0', frame(8))
   oldest.controls.onPreviousInput()
   assert.equal(oldest.calls.at(-1), 'older')
+})
+
+test('a delayed scroll from the last page cannot undo rapid taps or resume following', () => {
+  const { controls, listProps, calls, content, atBottomRef } = pagerFixture()
+  controls.onPage(-1)
+  controls.onPage(-1)
+  listProps.onScroll(scrollEvent(1464))
+  controls.onPage(-1)
+  assert.equal(calls.at(-1), 392)
+  listProps.onScroll(scrollEvent(2000))
+  content(2800)
+  assert.equal(atBottomRef.current, false)
+  assert.equal(calls.at(-1), 392)
+})
+
+test('paging uses the native reading position after older rows push the viewport down', () => {
+  const { controls, listProps, calls, content, list } = pagerFixture()
+  listProps.onScrollBeginDrag()
+  listProps.onScrollEndDrag(scrollEvent(0))
+  content(5600)
+  // Native anchoring compensated for the prepend before the JS scroll event.
+  list.getNativeScrollRef = () => ({ scrollTop: 3000 })
+  controls.onPage(-1)
+  assert.equal(calls.at(-1), 2464)
+  controls.onPage(-1)
+  assert.equal(calls.at(-1), 1928)
+  listProps.onScrollBeginDrag()
+  listProps.onScrollEndDrag(scrollEvent(5000, 600, 5600))
+  content(5800)
+  assert.equal(calls.at(-1), 5200)
+})
+
+test('a temporary shrink while paging cannot pull the reader to the end on reflow', () => {
+  const { controls, listProps, calls, content, atBottomRef } = pagerFixture(false, 0, false)
+  controls.onPage(-1)
+  listProps.onScroll(scrollEvent(1464))
+  content(2100)
+  listProps.onScroll(scrollEvent(1464, 600, 2100))
+  assert.equal(atBottomRef.current, false)
+  content(540)
+  listProps.onScroll(scrollEvent(0, 600, 540))
+  content(4200)
+  assert.equal(atBottomRef.current, false)
+  assert.deepEqual(calls, [2000, 1464])
+})
+
+test('long press across event pages prefers earlier inputs in the same turn over older turns or a new steer', () => {
+  const older = { key: 'older', blocks: [{ kind: 'user', position: 3 }] }
+  const same = { key: 'current', blocks: [
+    { kind: 'user', position: 4 }, { kind: 'user', position: 8 }, { kind: 'assistant' }, { kind: 'user', position: 42 },
+  ] }
+  assert.equal(paging.previousPageInput([older, same], 'current', 15).key, '1:current')
+  assert.equal(paging.previousPageInput([same], 'current', 8).key, '0:current')
+  assert.equal(paging.previousPageInput([older, same], 'current', 4).key, '0:older')
+  assert.equal(paging.previousPageInput([same], 'current', 4), undefined)
+  assert.equal(paging.previousPageInput([older], 'current', 15), undefined)
+})
+
+test('paging within half a screen of older history preloads it without moving the reader again', () => {
+  const { controls, listProps, calls, atBottomRef } = pagerFixture()
+  listProps.onScrollBeginDrag()
+  listProps.onScrollEndDrag(scrollEvent(750))
+  controls.onPage(-1)
+  assert.deepEqual(calls, [2000, 214, 'older'])
+  assert.equal(atBottomRef.current, false)
 })

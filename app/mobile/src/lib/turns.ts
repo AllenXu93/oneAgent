@@ -1,3 +1,4 @@
+import type { Message, StepGroup } from '../../../../shared/conversation-summary.ts'
 import type { PromptDisplay, SessionWatch, TranscriptEvent } from './api'
 import type { MessagePart } from './results'
 import { busyMessage, waitingMessage, writerConflict } from './sendFailure.ts'
@@ -6,9 +7,9 @@ import { mergeTranscriptEvents, type OlderHistory } from './transcript.ts'
 
 // A transcript is read one turn at a time, the way the desktop does it: a turn
 // is one prompt and everything the agent did for it. The messages stay visible;
-// the work between them — thinking, tools, notices, intermediate replies —
-// folds into one line the user can open.
+// consecutive thinking and tools form expandable groups between messages.
 
+type DisplayEvent = TranscriptEvent & Pick<Message, 'steps' | 'turn_key'>
 export type ToolStatus = 'ok' | 'failed' | 'pending'
 
 export interface TurnTool {
@@ -27,12 +28,14 @@ export interface TurnTool {
   status: ToolStatus
 }
 
-export type TurnBlockKind = 'watch' | 'user' | 'assistant' | 'thinking' | 'tool' | 'notice' | 'error'
+export type TurnBlockKind = 'steps' | 'watch' | 'user' | 'assistant' | 'thinking' | 'tool' | 'notice' | 'error'
 
 export interface TurnBlock {
   watch?: SessionWatch
   display?: PromptDisplay
   kind: TurnBlockKind
+  steps?: StepGroup
+  position?: number
   time: string
   text?: string
   parts?: MessagePart[]
@@ -48,7 +51,6 @@ export interface Turn {
   id?: string
   /** The events this turn was built from, for reuse across pushes. */
   events: TranscriptEvent[]
-  summary?: import('./summary').SummaryRow
   blocks: TurnBlock[]
   running: boolean
   started: string
@@ -93,19 +95,23 @@ function toolFromUse(event: TranscriptEvent): TurnTool {
 // blockOf turns one stored event into a block. The default view already joined
 // a call with its result into a "tool" event; the full view has the two apart,
 // and the result fills the call's block by call id.
-function blockOf(event: TranscriptEvent, tools: Map<string, TurnBlock>): TurnBlock | null {
+function blockOf(event: DisplayEvent, tools: Map<string, TurnBlock>): TurnBlock | null {
   const time = event.ts
   switch (event.type) {
     case 'user': {
       const watch = event.user_display?.watch ?? legacyWatch(event.text)
       if (watch) return { kind: 'watch', time, watch }
       if (!event.text?.trim() && !event.parts?.length) return null
-      return { kind: 'user', time, text: event.text, parts: event.parts, ...(event.user_display && { display: event.user_display }) }
+      return { kind: 'user', time, text: event.text, parts: event.parts,
+        ...(event.position && { position: event.position }), ...(event.user_display && { display: event.user_display }) }
     }
 
     case 'assistant':
       if (!event.text?.trim() && !event.parts?.length) return null
       return { kind: 'assistant', time, text: event.text, parts: event.parts }
+
+    case 'steps':
+      return event.steps ? { kind: 'steps', time, steps: event.steps } : null
 
     case 'thinking':
       if (!event.text || !event.text.trim()) return null
@@ -225,14 +231,15 @@ export function isLiveStatus(status?: string): boolean {
 export function buildTurns(events: TranscriptEvent[], live: string): Turn[] {
   const grouped = new Map<string, { order: number; events: TranscriptEvent[] }>()
   let nativeTurn = ''
-  for (const event of mergeTranscriptEvents([], events)) {
+  const ordered: DisplayEvent[] = mergeTranscriptEvents([], events)
+  for (const event of ordered) {
     const synthetic = !event.position && /^c\d+$/.test(event.turn_id ?? '')
     if (synthetic && (!nativeTurn || event.type === 'user' && event.kind !== 'steer' && (event.text?.trim() || event.parts?.length))) {
       nativeTurn = 'native:' + (event.message_id ?? event.ts)
     }
-    const key = synthetic ? nativeTurn : event.turn_id
+    const key = event.turn_key ?? (synthetic ? nativeTurn : event.turn_id
       ? `id:${event.turn_id}`
-      : `n:${event.turn ?? 0}`
+      : `n:${event.turn ?? 0}`)
     if (!synthetic) nativeTurn = ''
     let group = grouped.get(key)
     if (!group) {
@@ -298,11 +305,7 @@ export function projectActiveDrafts(turns: Turn[], drafts: TranscriptEvent[], li
   return [...turns.slice(0, -1), updated]
 }
 
-/**
- * turnParts splits a turn's blocks the way the desktop folds it: the prompts,
- * errors and the answer stay; the thinking, tools, notices and — once the turn
- * has ended — the replies before the final one fold away.
- */
+// Keep every conversation message in order. Only execution details fold.
 export function turnParts(turn: Turn): {
   hidden: TurnBlock[]
   visible: Set<TurnBlock>
@@ -324,12 +327,8 @@ export function turnParts(turn: Turn): {
       case 'user':
       case 'watch':
       case 'error':
-        visible.add(block)
-        break
       case 'assistant':
-        if (turn.running || block === final ||
-          (block.parts?.some(part => part.type === 'image') && !block.parts.some(part => part.type === 'text' && part.text?.trim()))) visible.add(block)
-        else hidden.push(block)
+        visible.add(block)
         break
       default:
         hidden.push(block)

@@ -92,7 +92,7 @@ func Apply(t *Turn, e engine.Event) bool {
 			// A watch notification is a message the daemon wrote, not one
 			// the user sent: show the outcome rather than its fixed text.
 			t.Blocks = append(t.Blocks, &Block{
-				Kind: BlockWatch, Time: e.Time, Text: e.Text, Watch: watch,
+				Kind: BlockWatch, Time: e.Time, Text: e.Text, Watch: watch, MessageID: e.MessageID,
 			})
 			return true
 		}
@@ -147,7 +147,7 @@ func Apply(t *Turn, e engine.Event) bool {
 
 	case engine.TypeToolUse:
 		t.Blocks = append(t.Blocks, &Block{
-			Kind: BlockTool, Time: e.Time, Tool: tool(e), NativeID: e.NativeMessageID,
+			Kind: BlockTool, Time: e.Time, Started: e.Time, Tool: tool(e), NativeID: e.NativeMessageID,
 		})
 		return true
 
@@ -166,6 +166,13 @@ func Apply(t *Turn, e engine.Event) bool {
 		return true
 
 	case engine.TypeNotice:
+		if e.Kind == engine.ActionRequested || e.Kind == engine.ActionResolved {
+			var action engine.Action
+			if json.Unmarshal(e.Input, &action) == nil && action.ID != "" {
+				t.Blocks = append(t.Blocks, &Block{Kind: BlockNotice, Time: e.Time, Action: &action, ActionKind: e.Kind, MessageID: e.MessageID})
+			}
+			return true
+		}
 		if e.Kind == engine.NoticeScheduledTask {
 			t.Scheduled = &ScheduledTask{Name: e.Summary, Prompt: e.Text}
 			return true

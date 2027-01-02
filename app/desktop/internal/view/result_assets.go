@@ -266,6 +266,25 @@ func hasResultImage(parts []engine.MessagePart, id string) bool {
 	return false
 }
 
+// Ordered summaries keep opened tool outputs in the detail cache. Look
+// there too, without triggering any reads while drawing the results panel.
+func (a *App) cachedStepImage(turn *model.Turn, group *model.Block, id string) *model.Block {
+	feed, steps := a.conversationFeed, group.Steps
+	if steps == nil || feed == nil || a.detail == nil || feed.key != a.detail.Session.Key {
+		return nil
+	}
+	full := feed.loadedTurns[turn.Key]
+	if full == nil || steps.From < 0 || steps.From >= steps.To || steps.To > len(full.Blocks) {
+		return nil
+	}
+	for _, b := range full.Blocks[steps.From:steps.To] {
+		if b.Tool != nil && hasResultImage(b.Tool.OutputParts, id) {
+			return b
+		}
+	}
+	return nil
+}
+
 func (a *App) findResultImage(turnID, id string) (i int, turn *model.Turn, block *model.Block) {
 	if a.detail == nil || id == "" {
 		return 0, nil, nil
@@ -275,7 +294,8 @@ func (a *App) findResultImage(turnID, id string) (i int, turn *model.Turn, block
 			continue
 		}
 		for _, b := range turn.Blocks {
-			if hasResultImage(b.Parts, id) || b.Tool != nil && hasResultImage(b.Tool.OutputParts, id) {
+			if hasResultImage(b.Parts, id) || b.Tool != nil && hasResultImage(b.Tool.OutputParts, id) ||
+				a.cachedStepImage(turn, b, id) != nil {
 				return i, turn, b
 			}
 		}
@@ -285,6 +305,27 @@ func (a *App) findResultImage(turnID, id string) (i int, turn *model.Turn, block
 
 func (a *App) goToResultImage(row int, turn *model.Turn, block *model.Block, id string) {
 	turn.Open, block.Open = true, true
+	if tool := a.cachedStepImage(turn, block, id); tool != nil {
+		tool.Open = true
+	}
+	// Reveal the containing group too, even when this is its second tool.
+	var first *model.Tool
+	for _, candidate := range turn.Blocks {
+		switch candidate.Kind {
+		case model.BlockUser, model.BlockAssistant, model.BlockWatch, model.BlockCompact, model.BlockError:
+			first = nil
+		case model.BlockTool:
+			if first == nil {
+				first = candidate.Tool
+			}
+		}
+		if candidate == block {
+			if first != nil {
+				first.Open = true
+			}
+			break
+		}
+	}
 	a.closeTurnResult()
 	a.chat.FollowEnd, a.scrollToLast = false, false
 	a.chat.ScrollTo(row, ui.Start)

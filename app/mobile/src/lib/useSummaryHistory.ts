@@ -1,9 +1,9 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useEffect, useState } from 'react'
 
 import { api, ApiError, errorMessage, type Ref } from './api'
 import { useSingleFlight } from './polling'
 import type { TurnResultUpdate } from './results'
-import { completeReply, mergeSummary, type SummaryHistory, type SummaryRow } from './summary'
+import { mergeSummary, type SummaryHistory } from '../../../../shared/conversation-summary.ts'
 
 // A newer transcript can arrive while the previous summary is in flight.
 // Coalesce such invalidations into one read started after that response.
@@ -39,6 +39,11 @@ export function useSummaryHistory({
     try {
       const page = await api.summary(gateway, token, ref, 0, signal)
       if (signal.aborted) return
+      if (!page.ordered) {
+        setFallback(true)
+        setHistory(undefined)
+        return
+      }
       setHistory(current => mergeSummary(current, page))
       setFallback(false)
       if (page.result_summaries) onResults(page.result_summaries)
@@ -65,6 +70,7 @@ export function useSummaryHistory({
     try {
       const page = await api.summary(gateway, token, ref, before, signal)
       if (signal.aborted) return
+      if (!page.ordered) throw new Error('网关未提供完整会话')
       if (page.previous_cursor === before) throw new Error('更早消息的分页位置无效')
       setHistory(current => current && mergeSummary(current, page, before))
       if (page.result_summaries) onResults(page.result_summaries)
@@ -80,21 +86,5 @@ export function useSummaryHistory({
     }
   })
 
-  const detail = useCallback(async (row: SummaryRow, signal: AbortSignal) => {
-    try {
-      const turn = await api.turn(gateway, token, ref, row.key, signal)
-      if (signal.aborted) return
-      if (!row.reply_truncated) return turn
-      const full = completeReply(row, turn)
-      // A prepend keeps the original row, a newer summary replaces it.
-      setHistory(current => current && current.rows.includes(row)
-        ? { ...current, rows: current.rows.map(item => item === row ? full : item) }
-        : current)
-    } catch (caught) {
-      if (!signal.aborted && denied(caught) && caught.status !== 404) onDenied(caught)
-      throw caught
-    }
-  }, [gateway, token, ref, onDenied])
-
-  return { history, pending: !history && !fallback, older, busy, error, refresh, detail }
+  return { history, pending: !history && !fallback, older, busy, error, refresh }
 }

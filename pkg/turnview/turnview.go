@@ -63,13 +63,9 @@ type Turn struct {
 	Scheduled  *ScheduledTask `json:"scheduled,omitempty"`
 	CheckOpen  bool           `json:"-"`
 	PromptOpen bool           `json:"-"`
-	// Open is view state: the intermediate steps expanded. A finished turn
-	// otherwise shows only the prompt and the final reply.
+	// Open is the legacy turn-wide expansion state.
 	Open bool `json:"open,omitempty"`
-	// Summary marks a turn assembled from a TurnView: only the prompt, the
-	// reply preview and the notices are present, while ToolCount and
-	// ThinkingCount stand in for the work that was folded away. A client loads
-	// the whole turn before it shows the steps behind that count.
+	// Summary marks a folded turn whose execution details are loaded on demand.
 	Summary       bool `json:"-"`
 	ToolCount     int  `json:"-"`
 	ThinkingCount int  `json:"-"`
@@ -77,6 +73,7 @@ type Turn struct {
 
 // Block kinds.
 const (
+	BlockSteps      = "steps"
 	BlockUser       = "user"
 	BlockAssistant  = "assistant"
 	BlockThinking   = "thinking"
@@ -90,6 +87,11 @@ const (
 
 // Block is one rendered item inside a turn.
 type Block struct {
+	Steps      *StepGroup     `json:"steps,omitempty"`
+	Action     *engine.Action `json:"action,omitempty"`
+	ActionKind string         `json:"action_kind,omitempty"`
+	Started    time.Time      `json:"-"`
+
 	UserDisplay *engine.PromptDisplay `json:"user_display,omitempty"`
 
 	Files     []string             `json:"files,omitempty"`

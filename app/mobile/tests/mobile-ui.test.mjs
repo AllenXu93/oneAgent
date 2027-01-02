@@ -87,7 +87,7 @@ test('outgoing messages reserve thumbnail space without inheriting the composer 
   })
   const { EchoRow } = component('components/TurnView.tsx', {
     ...surfaces, 'react-native': native, '@/lib/conversationPaging': {}, '@/lib/polling': {},
-    '@/lib/summary': {}, '@/lib/format': { clock: () => '12:00' }, '@/lib/turns': {},
+    '../../../../shared/conversation-summary.ts': {}, '@/lib/turnDetail': {}, '@/lib/format': { clock: () => '12:00' }, '@/lib/turns': {},
     '@/lib/fileLinkContext': {}, '@/lib/fileLinks': {}, '@/lib/promptDisplay': {},
     './CopyText': {}, './ResultMedia': {}, './TurnResults': {}, './DraftImages': drafts,
     './MarkdownView': { MarkdownView: ({ value }) => 'markdown:' + value },
@@ -1355,7 +1355,7 @@ test('tapping a watch card opens the same-machine managed session, including fro
       return props.children
     } },
     '@/lib/conversationPaging': {}, '@/lib/polling': { useSingleFlight() {} },
-    '@/lib/summary': {}, '@/lib/format': component('lib/format.ts', {}), '@/lib/turns': turns,
+    '../../../../shared/conversation-summary.ts': {}, '@/lib/turnDetail': {}, '@/lib/format': component('lib/format.ts', {}), '@/lib/turns': turns,
     '@/lib/fileLinkContext': contexts, '@/lib/fileLinks': {}, '@/lib/promptDisplay': {},
     './CopyText': {}, './ResultMedia': {}, './TurnResults': {}, './DraftImages': {}, './MarkdownView': {},
   })

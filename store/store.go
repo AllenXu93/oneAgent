@@ -619,6 +619,10 @@ type Store interface {
 
 // Transcript is a page of a session's events. Next is the cursor to continue from.
 type Transcript struct {
+	Ordered bool `json:"ordered,omitempty"`
+	// Exclusive history boundaries for whole turns, independent of display order.
+	TurnCursors map[int]int64 `json:"-"`
+
 	Session string `json:"session"`
 	Status  string `json:"status"`
 	// TurnID is the session's most recent turn, running or finished. Empty for a

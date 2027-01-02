@@ -20,7 +20,7 @@
 
 ## 2. 渲染状态模型
 
-> 状态（P0/P1/P2 已落地）：桌面用 `model.Turn` / `model.Block` 承载详情，类型来自共享包 [turnview](../pkg/turnview)，折叠规则与 daemon 同一份。下面的 `SessionView` / `TurnView` 摘要由 `turnview` 实现，daemon 的 `Read` 和网关的 `summary` / `turn` 视图直接给出。桌面打开会话时读一页 `summary`：不展开的行用 `SummaryTurn`（prompt、最终回复或预览、计数的折叠行），展开时再 `ReadTurn` 取该 turn 的 blocks；follow 的 live tail 仍由本地事件折叠，并按 turn key 合并进摘要行。价格由摘要页的后台 sweep 汇总，窗口不再为了计价读取整条 transcript。
+桌面、daemon 和网关共用 [turnview](../pkg/turnview) 的折叠规则。桌面打开会话时读一页 `summary`，按原顺序渲染完整消息和执行分组。点击分组后才调用 `ReadTurn`。实时事件在本地折叠，按 turn key 合并。价格由后台扫描紧凑摘要页汇总。
 
 把会话拆成三种状态，界面上只有第一种会随 delta 变化：
 
@@ -41,9 +41,9 @@ SessionView
 
 TurnView            // 摘要：折叠视图的完整副本
   id, index, status // queued | running | done | failed | incomplete
-  user              // 文本、图片、引用
-  replyPreview      // 最后一条助手回复的开头
-  notices []string  // watch | compact | error | writer_wait，带各自参数
+  blocks            // 完整消息、图片引用、通知和执行分组，按原顺序排列
+  blocks[].steps    // 原始块范围 [from, to)、类型、计数、状态和耗时
+  scheduled         // 定时任务名称、提示及静默状态
   counts            // 工具数、思考块数
   started, finished
   cost
@@ -94,8 +94,8 @@ turn 边界之后，旧 live turn 冻结为 frozen，新 turn 接替 live。预�
 - `loading` 只在初始窗口未到时为真，由首帧、空页、错误或超时清除；`paging` 由请求完成清除，空页也推进游标，不会留下永久 loading。
 - `cached` 早退按 revision 判断：`page.Cached && feed.revision != 0 && page.Revision == feed.revision` 才可能返回；没有 revision 时禁止走这个分支。
 - `hasEarlier` 由游标决定；游标不再前进（空页）时同时结束 `paging`。
-- 首屏和翻页都走 `view=summary`（`source.ReadSummary`），一页最多 4000 事件，客户端只收 `turns`。展开一行时用它的 `Key` 请求 `view=turn`（`source.ReadTurn`），行保持展开，读回的 blocks 按 key 替换折叠行；失败时行头显示重试。live tail 仍在本地折叠，与摘要行按 key 合并，因此打开会话和补读都不会为了渲染传输整条 transcript。
-- 首屏和上翻请求 `include_replies=true`，随摘要取回最终回复。超过[每页正文预算](protocol.md#本机桌面会话读取)或使用旧 daemon 时，桌面根据 `reply_truncated` 补读可见行。按上一次布局的会话和行 key 判断可见性，其他轮次持续刷新时也能补读。预览下方显示加载进度或重试入口，全文到达后恢复复制等操作。
+- 首屏和上翻用 `source.ReadSummary` 请求 `view=summary&include_replies=true`，每页最多 20 轮。达到[正文预算](protocol.md#本机桌面会话读取)时减少轮数。最新一轮总是完整保留。
+- 展开执行分组时用该轮的 `Key` 请求 `view=turn`，读取对应范围的步骤。详情缓存与消息正文分开，展开和收起都保留中间回复及插话。旧 daemon 返回 `reply_truncated` 时仍按可见性补读全文。
 - 摘要页同时提供每个 turn 的 `cost`：后台 sweep 只翻摘要页、按 turn key 去重累加，读完后才把总价写进侧边栏；未读完时详情头显示「起」，侧边栏保留上一次的完整价。`loadSessionCost` 的整条 transcript 读取只在没有 summary 视图的数据源上使用。
 - `preserveOpen` 按 turn key（没有 key 时退回位置）迁移展开状态，向前翻页插入旧行不会把某个 turn 的展开状态错给另一行。
 - 布局帧承担 `settle` / `chain` 的衔接已经保留：读够多个 turn 后，绝大多数页会直接增加行，`chain` 只在「整页都属于已显示的 turn」时兜底一次。

@@ -348,6 +348,10 @@
     if (scrollEl) scrollEl.scrollTop = scrollEl.scrollHeight
   }
 
+  function historyUpdated() {
+    if (atBottom) requestAnimationFrame(() => { if (atBottom) scrollToBottom() })
+  }
+
   function trackScroll() {
     if (!scrollEl) return
     atBottom = scrollEl.scrollHeight - scrollEl.scrollTop - scrollEl.clientHeight < 96
@@ -451,7 +455,8 @@
             </details>
           {/if}
           {#if history?.transcript}
-            <TranscriptView events={history.transcript.events ?? []} drafts={history.drafts} sessionKey={refOf(ref)} {quotes}
+            <TranscriptView {token} {historyUpdated} ordered={view === 'chat'} cursor={history.transcript.next_cursor}
+              running={statusTone(history.transcript) === 'run'} events={history.transcript.events ?? []} drafts={history.drafts} sessionKey={refOf(ref)} {quotes}
               {annotationPanel} openAnchor={annotation?.anchor} oncomment={commentOn} onquote={(spot, text) => commentOn(spot, text, true)} oncomments={toggleAnnotations} />
           {:else if history?.error}
             <p class="error">{history.error}</p>
@@ -459,7 +464,8 @@
         </section>
       {/each}
     {:else if transcript}
-      <TranscriptView events={transcript.events} drafts={histories[targetKey]?.drafts} sessionKey={targetKey} {quotes}
+      <TranscriptView {token} {historyUpdated} ordered={view === 'chat'} cursor={transcript.next_cursor}
+        running={statusTone(transcript) === 'run'} events={transcript.events} drafts={histories[targetKey]?.drafts} sessionKey={targetKey} {quotes}
         {annotationPanel} openAnchor={annotation?.anchor} oncomment={commentOn} onquote={(spot, text) => commentOn(spot, text, true)} oncomments={toggleAnnotations} />
     {:else if loading}
       <p class="empty">加载中…</p>

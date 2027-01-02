@@ -10,17 +10,14 @@ import (
 	"github.com/AllenXu93/oneAgent/pkg/turnview"
 )
 
-// Summaries folds the rows of the summary view into a detail. A turn the
-// detail already holds — the live tail, or one the reader opened — is kept in
-// full; every other row becomes a folded SummaryTurn that loads its blocks
-// when opened. A window can overlap the summaries while also holding new
-// turns, so merge them by turn start time.
+// Summaries merges ordered rows with the live window by turn identity.
+// Opened details are only a source of message text for legacy summaries.
 func Summaries(d *model.Detail, rows []turnview.TurnView, loaded map[string]*model.Turn) {
 	if d == nil {
 		return
 	}
-	full := make(map[string]*model.Turn, len(d.Turns)+len(loaded))
-	byID := make(map[string]*model.Turn, len(d.Turns)+len(loaded))
+	full := make(map[string]*model.Turn, len(d.Turns))
+	byID := make(map[string]*model.Turn, len(d.Turns))
 	for _, t := range d.Turns {
 		if t == nil {
 			continue
@@ -32,13 +29,10 @@ func Summaries(d *model.Detail, rows []turnview.TurnView, loaded map[string]*mod
 			byID[t.ID] = t
 		}
 	}
-	for key, t := range loaded {
-		if t == nil {
-			continue
-		}
-		full[key] = t
-		if t.ID != "" {
-			byID[t.ID] = t
+	loadedByID := make(map[string]*model.Turn, len(loaded))
+	for _, t := range loaded {
+		if t != nil && t.ID != "" {
+			loadedByID[t.ID] = t
 		}
 	}
 	seen := make(map[string]bool, len(rows))
@@ -62,7 +56,16 @@ func Summaries(d *model.Detail, rows []turnview.TurnView, loaded map[string]*mod
 		if t == nil && row.ID != "" {
 			t = byID[row.ID]
 		}
-		if t == nil {
+		if len(row.Blocks) == 0 {
+			if detail := loaded[row.Key]; detail != nil {
+				t = detail
+			} else if detail := loadedByID[row.ID]; detail != nil {
+				t = detail
+			}
+		}
+		if len(row.Blocks) > 0 {
+			t = orderedTurn(row, t)
+		} else if t == nil {
 			t = turnview.SummaryTurn(row)
 		} else if row.User != "" && !slices.ContainsFunc(t.Blocks, func(b *model.Block) bool {
 			return b.Kind == model.BlockUser && (row.UserMessageID == "" || row.UserMessageID == b.MessageID)
@@ -144,6 +147,37 @@ func Summaries(d *model.Detail, rows []turnview.TurnView, loaded map[string]*mod
 		slices.SortStableFunc(turns, func(a, b *model.Turn) int { return start(a).Compare(start(b)) })
 	}
 	d.Turns = turns
+}
+
+// A live window can start inside a long turn. Join at the first shared
+// message ID so streaming a new reply does not remove the earlier prompts.
+func orderedTurn(row turnview.TurnView, live *model.Turn) *model.Turn {
+	if live == nil || !live.Finished.After(row.Finished) && !slices.ContainsFunc(live.Blocks, func(b *model.Block) bool { return b.Streaming }) {
+		t := turnview.SummaryTurn(row)
+		t.Summary = t.ToolCount > 0 || t.ThinkingCount > 0
+		return t
+	}
+	ids := make(map[string]bool, len(live.Blocks))
+	for _, b := range live.Blocks {
+		if b.MessageID != "" {
+			ids[b.MessageID] = true
+		}
+	}
+	cut := slices.IndexFunc(row.Blocks, func(b *model.Block) bool { return ids[b.MessageID] })
+	if cut < 0 {
+		if len(live.Blocks) == 0 || !live.Blocks[0].Time.After(row.Finished) {
+			return live
+		}
+		cut = len(row.Blocks)
+	}
+	if cut == 0 {
+		return live
+	}
+	merged := *live
+	prefix := turnview.SummaryTurn(row).Blocks[:cut:cut]
+	merged.Summary = slices.ContainsFunc(prefix, func(b *model.Block) bool { return b.Steps != nil })
+	merged.Blocks = append(prefix, live.Blocks...)
+	return &merged
 }
 
 // An older transcript may have no native turn ID. If the event window starts

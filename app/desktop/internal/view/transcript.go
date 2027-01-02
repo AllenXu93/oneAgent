@@ -28,10 +28,7 @@ func (a *App) turn(c *ui.Context, v transcriptView, t *model.Turn) {
 	// be folded too, because its state no longer decides whether the fold
 	// exists.
 	running := a.turnRunning(t, v.detail)
-	// While a turn runs, every reply streams in and stays visible. Once it
-	// ends, keep the final answer and standalone images visible. Intermediate
-	// text folds away with the work.
-	hidden := intermediateBlocks(t, !running)
+	hidden := intermediateBlocks(t)
 	hiddenSet := map[*model.Block]bool{}
 	for _, b := range hidden {
 		hiddenSet[b] = true
@@ -83,8 +80,8 @@ func (a *App) turn(c *ui.Context, v transcriptView, t *model.Turn) {
 				return
 			}
 		}
-		if running && !t.Summary && v.detail.Session.Engine == "codex" && hasTool(hidden) {
-			a.liveSteps(c, v, t, messages, hiddenSet)
+		if hasTool(hidden) {
+			a.liveSteps(c, v, t, messages, hiddenSet, running)
 			a.resultEntry(c, t, running)
 			return
 		}
@@ -495,12 +492,8 @@ func conversationBlocks(t *model.Turn) []*model.Block {
 	return out
 }
 
-// intermediateBlocks are the blocks a turn folds away: thinking, tools and
-// notices, plus—once foldReplies says the turn has ended—every assistant
-// reply except the final one. A running turn keeps its replies out because
-// they are arriving; a finished turn keeps only its answer out.
-func intermediateBlocks(t *model.Turn, foldReplies bool) []*model.Block {
-	final := finalReply(t)
+// Assistant progress is conversation text, even after the turn settles.
+func intermediateBlocks(t *model.Turn) []*model.Block {
 	var out []*model.Block
 	for _, b := range t.Blocks {
 		switch b.Kind {
@@ -512,9 +505,7 @@ func intermediateBlocks(t *model.Turn, foldReplies bool) []*model.Block {
 				continue
 			}
 		case model.BlockAssistant:
-			if !foldReplies || b == final || turnview.ImageOnly(b) {
-				continue
-			}
+			continue
 		}
 		out = append(out, b)
 	}

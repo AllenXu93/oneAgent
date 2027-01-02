@@ -20,7 +20,8 @@ import {
 import { inputKey } from '@/lib/conversationPaging'
 import type { TranscriptEvent } from '@/lib/api'
 import { useSingleFlight } from '@/lib/polling'
-import { detailBlocks, type StoredTurn, type SummaryRow } from '@/lib/summary'
+import { stepLabel } from '../../../../shared/conversation-summary.ts'
+import { detailBlocks, type StoredTurn } from '@/lib/turnDetail'
 import { clock, statusLabel } from '@/lib/format'
 import type { DraftImage } from '@/lib/imageDrafts'
 import type { TurnResult } from '@/lib/results'
@@ -316,8 +317,9 @@ function StepRow({ block, turnID }: { block: TurnBlock; turnID?: string }) {
 // Trace is the turn's one fold. Its header is the status line, and opening it
 // shows the work under the header, before the answer; the bottom-left button
 // and the header change the same state, so a turn cannot be half open.
-function Trace({ turn, hidden, expand, detailState }: {
-  turn: Turn; hidden: TurnBlock[]; expand?: () => void; detailState: string
+function Trace({ turn, hidden, loadDetail, running }: {
+  running: boolean
+  turn: Turn; hidden: TurnBlock[]; loadDetail?: (key: string, signal: AbortSignal) => Promise<StoredTurn>
 }) {
   const { c } = useTheme()
   const [open, setOpen] = useState(false)
@@ -325,14 +327,44 @@ function Trace({ turn, hidden, expand, detailState }: {
   // be quiet for a long tool call.
   const [, setTick] = useState(0)
   useEffect(() => {
-    if (!turn.running) return
+    if (!running) return
     const timer = setInterval(() => setTick((value) => value + 1), 1000)
     return () => clearInterval(timer)
-  }, [turn.running])
+  }, [running])
 
-  const elapsed = elapsedLabel(turn.started, turn.finished, turn.running)
-  const foldable = !!expand || hidden.length > 0
-  const running = turn.running
+  const elapsed = elapsedLabel(turn.started, turn.finished, running)
+  const foldable = hidden.length > 0
+  const group = hidden[0]?.steps
+  const identity = group ?? turn.events
+  const [detail, setDetail] = useState<{ identity: typeof identity; steps: TurnBlock[] }>()
+  const [state, setState] = useState('')
+  const steps = detail?.identity === identity ? detail.steps : undefined
+  const legacy = !turn.running && hidden.some(block => block.tool?.callId)
+  const canExpand = !!loadDetail && !steps && (!!group || legacy)
+  const expand = useSingleFlight(identity, canExpand, async signal => {
+    if (!loadDetail) return
+    setState('加载中…')
+    try {
+      const full = await loadDetail(turn.key, signal)
+      if (signal.aborted) return
+      let blocks: TurnBlock[]
+      if (group) {
+        blocks = detailBlocks({ ...full, blocks: full.blocks.slice(group.from, group.to) })
+        if (blocks.length !== group.to - group.from || blocks.some(b => b.kind !== 'tool' && b.kind !== 'thinking')) {
+          throw new Error('步骤已变化')
+        }
+      } else {
+        // Old gateways serve individual calls. Enrich only this group's calls.
+        const calls = new Map(detailBlocks(full).filter(b => b.tool?.callId).map(b => [b.tool!.callId, b]))
+        blocks = hidden.map(b => (b.tool && calls.get(b.tool.callId)) || b)
+      }
+      setDetail({ identity, steps: blocks })
+      setState('')
+    } catch {
+      if (!signal.aborted) setState('加载失败，点击重试')
+    }
+  })
+  const shown = steps ?? (group ? [] : hidden)
   const latest = turn.blocks[turn.blocks.length - 1]
   const waiting = running && latest?.waitingForWriter ? latest.text : undefined
   const runningTool = useMemo(() => {
@@ -347,17 +379,19 @@ function Trace({ turn, hidden, expand, detailState }: {
 
   const runningText = runningTool ? toolText(runningTool) : ''
   const duration = elapsed ? `用时 ${elapsed}` : ''
-  const overview = turn.summary
-  const prompt = overview?.reply_truncated ? '查看完整回复' : overview?.tools ? `查看 ${overview.tools} 次工具调用` : '查看运行步骤'
-  const status = expand ? detailState || prompt : waiting ?? (running ? ['正在执行…', duration].filter(Boolean).join(' · ') : duration || '运行步骤')
+  const status = group ? stepLabel(group) : waiting ?? (running ? ['正在执行…', duration].filter(Boolean).join(' · ') : duration || '运行步骤')
   return (
     <View style={styles.trace}>
       <Pressable
-        onPress={expand ? () => { setOpen(!overview?.reply_truncated); expand() } : foldable ? () => setOpen((value) => !value) : undefined}
+        onPress={foldable ? () => {
+          const retry = open && !!group && !steps
+          if ((!open || retry) && canExpand) void expand()
+          setOpen(retry || !open)
+        } : undefined}
         style={({ pressed }) => [styles.traceHead, pressed && { backgroundColor: c.pressed }]}
         accessible={foldable}
         accessibilityRole={foldable ? 'button' : undefined}
-        accessibilityState={foldable ? { expanded: open && !expand } : undefined}
+        accessibilityState={foldable ? { expanded: open } : undefined}
       >
         {running && !waiting
           ? <ActivityIndicator size="small" color={c.running} />
@@ -377,18 +411,18 @@ function Trace({ turn, hidden, expand, detailState }: {
             size={14}
             color={c.muted}
             strokeWidth={1.8}
-            style={{ transform: [{ rotate: open && !expand ? '90deg' : '0deg' }] }}
+            style={{ transform: [{ rotate: open ? '90deg' : '0deg' }] }}
           />
         ) : null}
       </Pressable>
-      {open && foldable && !expand ? (
+      {open && foldable ? (
         <View style={[styles.traceBody, { borderColor: c.border }]}>
           <Text style={[styles.stepsLabel, { color: c.muted }]}>
-            {stepsLabel(hidden)}
+            {shown.length ? stepsLabel(shown) : state || '暂无步骤详情'}
           </Text>
           <ScrollView style={styles.steps} nestedScrollEnabled>
             <View style={{ gap: 1 }}>
-              {hidden.map((block, index) => (
+              {shown.map((block, index) => (
                 <StepRow key={block.tool?.callId || `${block.kind}-${index}`} block={block} turnID={turn.id} />
               ))}
             </View>
@@ -504,44 +538,17 @@ function ScheduledTask({ task }: { task: NonNullable<Turn['scheduled']> }) {
   )
 }
 
-function TurnRowBase({ turn: source, result, loadDetail, loadReply, promptRefs }: {
+function TurnRowBase({ turn, result, loadDetail, promptRefs }: {
   promptRefs?: PromptRefs
   turn: Turn
   result?: TurnResult
-  loadDetail?: (row: SummaryRow, signal: AbortSignal) => Promise<StoredTurn | undefined>
-  loadReply?: boolean
+  loadDetail?: (key: string, signal: AbortSignal) => Promise<StoredTurn>
 }) {
-  const [loaded, setLoaded] = useState<Turn>()
-  const [detailState, setDetailState] = useState('')
-  const turn = loaded && source.summary && loaded.summary === source.summary ? loaded : source
-  const row = turn.summary
-  const expandable = !!(turn === source && loadDetail && row &&
-    (row.tools || row.thinking || row.notices?.length || row.has_intermediate || row.reply_truncated))
-  const readDetail = useSingleFlight(row ?? source.key, expandable, async signal => {
-    if (!loadDetail || !row) return
-    setDetailState(row.reply_truncated ? '正在加载完整回复…' : '正在加载…')
-    try {
-      const detail = await loadDetail(row, signal)
-      if (!signal.aborted) {
-        if (detail) setLoaded({ ...source, blocks: detailBlocks(detail) })
-        setDetailState('')
-      }
-    } catch {
-      if (!signal.aborted) setDetailState('加载失败，点击重试')
-    }
-  })
-  // The list mounts offscreen rows too. Only start a fallback read for
-  // a visible preview. A tap during the read joins the same request.
-  useEffect(() => {
-    if (loadReply) void readDetail()
-  }, [loadReply, readDetail])
-  const expand = expandable ? readDetail : undefined
   const parts = useMemo(() => turnParts(turn), [turn])
   const at = traceAt(turn, parts.hidden, parts.final)
-  const trace = <Trace key="trace" turn={turn} hidden={parts.hidden} expand={expand} detailState={detailState} />
+  const trace = <Trace key="trace" running={turn.running} turn={turn} hidden={[]} />
   const rows: ReactNode[] = []
-  // Hidden tool calls can disappear when the settled summary replaces a
-  // live turn. They must not change the keys of messages around them.
+  // Tool updates must not change the keys of the surrounding messages.
   const shownImages = new Set<string>()
   for (const block of parts.visible) {
     for (const part of block.parts ?? []) {
@@ -552,8 +559,15 @@ function TurnRowBase({ turn: source, result, loadDetail, loadReply, promptRefs }
   let userIndex = 0
   let assistantIndex = 0
   turn.blocks.forEach((block, index) => {
-    if (index === at) rows.push(trace)
-    if (!parts.visible.has(block)) return
+    if (!parts.hidden.length && index === at) rows.push(trace)
+    if (!parts.visible.has(block)) {
+      if (index && !block.steps && !turn.blocks[index - 1].steps && !parts.visible.has(turn.blocks[index - 1])) return
+      let end = index + 1
+      while (!block.steps && end < turn.blocks.length && !turn.blocks[end].steps && !parts.visible.has(turn.blocks[end])) end++
+      rows.push(<Trace key={'steps-' + index} turn={turn} running={turn.running && end === at}
+        hidden={turn.blocks.slice(index, end)} loadDetail={loadDetail} />)
+      return
+    }
     switch (block.kind) {
       case 'watch':
         rows.push(<WatchCard key={'watch-' + index} block={block} />)
@@ -573,7 +587,7 @@ function TurnRowBase({ turn: source, result, loadDetail, loadReply, promptRefs }
               turnID={turnID}
               result={turnID ? result : undefined}
               shownImages={shownImages}
-              copyAction={replyText && !(expand && row?.reply_truncated) ? <MessageActions text={replyText} label="复制回复" /> : undefined}
+              copyAction={replyText ? <MessageActions text={replyText} label="复制回复" /> : undefined}
               stamp={clock(block.time)}
               canShare={!turn.running}
             />
@@ -586,7 +600,7 @@ function TurnRowBase({ turn: source, result, loadDetail, loadReply, promptRefs }
         break
     }
   })
-  if (at >= turn.blocks.length) rows.push(trace)
+  if (!parts.hidden.length && at >= turn.blocks.length) rows.push(trace)
   if (turn.id && !parts.final) {
     rows.push(<TurnResultsEntry key="results" turnID={turn.id} result={result} shownImages={shownImages} />)
   }
@@ -599,7 +613,7 @@ function TurnRowBase({ turn: source, result, loadDetail, loadReply, promptRefs }
 export const TurnRow = memo(
   TurnRowBase,
   (prev, next) =>
-    prev.promptRefs === next.promptRefs && prev.loadDetail === next.loadDetail && prev.loadReply === next.loadReply && prev.turn.summary === next.turn.summary &&
+    prev.promptRefs === next.promptRefs && prev.loadDetail === next.loadDetail &&
     prev.turn.running === next.turn.running && prev.result === next.result && sameEvents(prev.turn.events, next.turn.events),
 )
 

@@ -19,10 +19,10 @@ type Steer struct {
 	AfterReply  bool                  `json:"after_reply,omitempty"`
 }
 
-// TurnView is a folded turn: what a list of turns shows without the blocks.
-// A conversation shell renders every turn but the open one from these, so a
-// tool result joining its call cannot change the number of rows on screen.
+// TurnView carries ordered conversation blocks or the legacy summary columns.
 type TurnView struct {
+	Blocks []*Block `json:"blocks,omitempty"`
+
 	UserDisplay *engine.PromptDisplay `json:"user_display,omitempty"`
 
 	Scheduled       *ScheduledTask       `json:"scheduled,omitempty"`
@@ -62,15 +62,20 @@ type SessionView struct {
 	Turns      []TurnView `json:"turns"`
 }
 
-// SummaryTurn builds the row a list shows for one folded turn. The blocks are
-// the prompt, the reply preview and the notices; the work itself stays on the
-// server until a reader opens the row, which keeps a long conversation cheap to
-// show. The counts are what the folded row says it holds.
+// SummaryTurn reconstructs display blocks without loading execution payloads.
+// Older daemons only have prompt, preview and notice columns.
 func SummaryTurn(v TurnView) *Turn {
 	t := &Turn{
 		ID: v.ID, Key: v.Key, Index: v.Index, Order: v.Order, Status: v.Status,
 		Started: v.Started, Finished: v.Finished, Cost: v.Cost,
 		Scheduled: v.Scheduled, Summary: true, ToolCount: v.Tools, ThinkingCount: v.Thinking,
+	}
+	if len(v.Blocks) > 0 {
+		for _, block := range v.Blocks {
+			copy := *block
+			t.Blocks = append(t.Blocks, &copy)
+		}
+		return t
 	}
 	if v.User != "" || len(v.UserParts) > 0 {
 		t.Blocks = append(t.Blocks, &Block{Kind: BlockUser, Text: v.User, Parts: v.UserParts, Fork: v.UserFork, MessageID: v.UserMessageID, Time: v.Started})
