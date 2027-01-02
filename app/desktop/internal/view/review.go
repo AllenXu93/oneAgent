@@ -968,8 +968,8 @@ func (a *App) linkedCreateFormView(c *ui.Context) {
 			}
 		}
 
-		input := ui.TextArea(c, &form.draft).Lines(2, 6).Placeholder(placeholder).FillWidth()
-		markdownButton := a.markdownTools(c, input, &form.draft)
+		input := ui.TextArea(c, &form.draft).Lines(2, 6).Placeholder(placeholder).FillWidth().Padding(composerTextPad)
+		a.markdownInput(c, input, &form.draft)
 
 		if form.err != "" {
 			ui.Text(c, form.err).FontSize(11).TextColor(t.Danger).SingleLine().Tooltip(form.err)
@@ -982,7 +982,6 @@ func (a *App) linkedCreateFormView(c *ui.Context) {
 		}
 
 		ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
-			markdownButton()
 			if ui.Button(c, "带入这轮任务").Disabled(form.scanning).Clicked() {
 				if prompt, _ := a.sourceLastUserTurn(form.source); prompt != "" {
 					form.draft = prompt

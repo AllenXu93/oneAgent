@@ -17,85 +17,149 @@ type approvalSource interface {
 type approvalEditor struct {
 	key, managed, expected string
 	confirm, saving        bool
-	err                    string
 }
 
 var approvalLabels = map[string]string{
-	"default": "默认策略", "native": "由原生 CLI 决定", "interactive": "交互审批",
-	"no-tools": "禁用工具", "bypass": "Full · 跳过审批",
+	"native": "原生权限", "default": "默认权限", "interactive": "交互审批", "no-tools": "禁用工具", "bypass": "Full access",
+}
+
+func (a *App) composerMenuButton(c *ui.Context, id, label, tip string, full, disabled bool) ui.Element {
+	t := c.Theme()
+	c.Key(id)
+	btn := ui.ButtonBase(c).Height(32).Padding(0, 5).Gap(5).AlignItems(ui.Center).Radius(7).
+		Role(ui.RoleButton).Label(label).Tooltip(tip).Expanded(a.pickOpen == id).Disabled(disabled)
+	if !disabled && (btn.Hovered() || a.pickOpen == id) {
+		btn.Background(t.SurfaceHover)
+	}
+	fg := t.TextMuted
+	if full {
+		fg = t.Warning
+		if !t.Dark {
+			fg = fg.Mix(t.Text, 0.3)
+		}
+	}
+	btn.Children(func() {
+		ui.Text(c, label).FontSize(13).TextColor(fg).SingleLine()
+		if !disabled {
+			ui.Icon(c, chevronDownMark).Size(8, 8).TextColor(fg)
+		}
+	})
+	return btn
+}
+
+func (a *App) newApproval(c *ui.Context, nc *newChatState) {
+	mode := "default"
+	if nc.Interactive {
+		mode = "interactive"
+	}
+	btn := a.composerMenuButton(c, "new-approval", approvalLabels[mode], "新会话权限", false, nc.sending)
+	spec := pickSpec{large: true, min: 200, max: 280, sections: []pickSection{{options: []pickOption{
+		{label: "默认权限", value: "default", note: "沿用执行机设置", checked: !nc.Interactive},
+		{label: "交互审批", value: "interactive", note: "审批与问答", checked: nc.Interactive},
+	}}}}
+	a.pickOpenOn(c, btn, "new-approval", spec, func(value string) { nc.Interactive = value == "interactive" })
 }
 
 func (a *App) sessionApproval(c *ui.Context, s model.Session) {
-	t := c.Theme()
-	label := "未同步"
-	synced := s.Key == a.approvalKey && s.ManagedID == a.approvalManaged && approvalLabels[a.approvalMode] != ""
-	if s.ManagedID == "" {
-		label = "原生 CLI 管理"
-	} else if synced {
-		label = approvalLabels[a.approvalMode]
-	}
+	mode := a.approvalMode
+	synced := s.Key == a.approvalKey && s.ManagedID == a.approvalManaged && approvalLabels[mode] != ""
 	src, ok := a.src.(approvalSource)
 	ed := a.approvalEdit
-	busy := s.Active || len(a.pendings(s.Key)) != 0 || a.queueBusy(s.Key)
-	editable := ok && synced && len(a.approvalOptions) > 0 && !busy
-	ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-		ui.Text(c, "权限 · "+label).FontSize(11.5).TextColor(t.TextMuted).SingleLine()
-		switch {
-		case s.ManagedID == "" || s.Key != a.selected:
-			return
-		case ed != nil && ed.saving:
-			ui.Text(c, "保存中…").FontSize(11.5).TextColor(t.TextMuted)
-		case busy:
-			ui.Text(c, "空闲后可修改").FontSize(11.5).TextColor(t.TextMuted)
-		case !editable:
-			if ui.Button(c, "刷新权限").Tooltip("需要支持权限设置的执行机和空闲的托管会话").FontSize(11.5).Padding(3, 7).Clicked() {
-				a.refreshQueued(s.Key)
-			}
-		case ed == nil:
-			if ui.Button(c, "修改权限").FontSize(11.5).Padding(3, 7).Clicked() {
-				a.approvalEdit = &approvalEditor{key: s.Key, managed: s.ManagedID, expected: a.approvalMode}
-			}
-		default:
-			if ui.Button(c, "取消").FontSize(11.5).Padding(3, 7).Clicked() {
-				a.approvalEdit = nil
-			}
+	busy := s.Active || a.sending[s.Key] || len(a.pendings(s.Key)) > 0 || a.queueBusy(s.Key)
+	label, tip := approvalLabels[mode], "修改会话权限"
+	if mode == "native" {
+		tip = "由原生 CLI 决定，点击修改会话权限"
+	}
+	managed := s.ManagedID != "" && s.Key == a.selected
+	editable := managed && synced && ok && !busy && len(a.approvalOptions) > 0
+	switch {
+	case !managed:
+		label, tip = "原生权限", "由原生 CLI 管理"
+	case ed != nil && ed.saving:
+		label, tip = "保存中…", "正在保存会话权限"
+	case !synced:
+		label, tip = "权限", "刷新会话权限"
+	case busy:
+		tip = "会话空闲且队列为空后可修改"
+	case !editable:
+		tip = "点击刷新权限。修改需要新版执行机支持"
+	}
+	btn := a.composerMenuButton(c, "approval", label, tip, synced && mode == "bypass", !managed || busy)
+	if !editable {
+		if btn.Clicked() {
+			a.refreshQueued(s.Key)
 		}
-	})
-	if !editable || ed == nil || a.approvalEdit != ed || ed.key != s.Key || ed.managed != s.ManagedID || ed.expected != a.approvalMode {
-		return
-	}
-	if ed.err != "" {
-		ui.Text(c, ed.err).TextColor(t.Danger).FontSize(12)
-	}
-	if ed.confirm {
-		ui.Text(c, "仅此会话后续轮次生效。Agent 可能直接修改文件、执行命令，无需逐次确认。").TextColor(t.Danger).FontSize(12)
-		if ui.Button(c, "确认开启 Full").TextColor(t.Danger).FontSize(12).Clicked() {
-			a.saveApproval(src, ed, "bypass")
+		if a.pickOpen == "approval" {
+			a.pickOpen = ""
+		}
+		if ed != nil && !ed.saving {
+			a.approvalEdit = nil
 		}
 		return
 	}
-	ui.Row(c).FillWidth().Wrap().Gap(6).AlignItems(ui.Center).Children(func() {
-		for _, mode := range a.approvalOptions {
-			name := approvalLabels[mode]
-			if name == "" || (s.Remote && mode == "bypass") {
-				continue
-			}
-			selected := mode == ed.expected || (mode == "default" && ed.expected == "native")
-			if mode == "default" && !selected {
+	if ed != nil && (ed.key != s.Key || ed.managed != s.ManagedID || ed.expected != mode) {
+		a.approvalEdit = nil
+		return
+	}
+	if ed != nil && ed.confirm {
+		open := !btn.Clicked()
+		ui.PopoverBase(c, btn, &open, func(panel ui.Element) {
+			t := c.Theme()
+			panel.Width(280).Padding(14).Gap(10).Radius(10).Background(t.Surface).Border(1, t.Border).Shadow(0, 6, 18, 0, ui.RGBA(0, 0, 0, 0.12))
+			panel.Children(func() {
+				ui.Text(c, "为此会话开启 Full access？").FontSize(14).Bold()
+				ui.Text(c, "从下一轮开始，Agent 可以直接修改文件和执行命令，无需逐次确认。").FontSize(12).TextColor(t.TextMuted)
+				ui.Row(c).FillWidth().Gap(8).Children(func() {
+					ui.Spacer(c)
+					if ui.Button(c, "取消").Clicked() {
+						open = false
+					}
+					if ui.Button(c, "确认开启 Full").TextColor(t.Danger).Clicked() {
+						a.saveApproval(src, ed, "bypass")
+					}
+				})
+			})
+		})
+		if !open && !ed.saving {
+			a.approvalEdit = nil
+		}
+		return
+	}
+
+	var options []pickOption
+	for _, choice := range a.approvalOptions {
+		name := approvalLabels[choice]
+		if name == "" || s.Remote && (choice == "bypass" || choice == "no-tools") {
+			continue
+		}
+		checked := choice == mode || (choice == "default" && mode == "native")
+		if choice == "default" {
+			if mode == "native" {
+				name = "由原生 CLI 决定"
+			} else if !checked {
 				name = "恢复默认"
 			}
-			if ui.Button(c, name).FontSize(12).Padding(4, 8).Disabled(selected).Clicked() {
-				if mode == "bypass" {
-					ed.confirm = true
-					ed.err = ""
-				} else {
-					a.saveApproval(src, ed, mode)
-				}
-			}
+		}
+		if choice == "bypass" {
+			name = "Full · 跳过审批"
+		}
+		options = append(options, pickOption{label: name, value: choice, checked: checked, disabled: checked})
+	}
+	title := "会话权限"
+	if s.Remote {
+		title = "会话权限 · Full 需在执行机上开启"
+	}
+	spec := pickSpec{large: true, min: 220, max: 300, sections: []pickSection{{title: title, options: options}}}
+	wasOpen := a.pickOpen == "approval"
+	a.pickOpenOn(c, btn, "approval", spec, func(choice string) {
+		edit := &approvalEditor{key: s.Key, managed: s.ManagedID, expected: mode, confirm: choice == "bypass"}
+		a.approvalEdit = edit
+		if !edit.confirm {
+			a.saveApproval(src, edit, choice)
 		}
 	})
-	if s.Remote {
-		ui.Text(c, "开启 Full 请在执行机上操作").FontSize(11.5).TextColor(t.TextMuted)
+	if !wasOpen && a.pickOpen == "approval" {
+		a.refreshQueued(s.Key)
 	}
 }
 
@@ -104,6 +168,7 @@ func (a *App) saveApproval(src approvalSource, ed *approvalEditor, mode string) 
 		return
 	}
 	ed.saving = true
+	ed.confirm = false
 	a.queueReadID++
 	a.queueReadKey = ""
 	p := daemonapi.FleetApproval{Key: ed.key, Change: store.ApprovalChange{ManagedID: ed.managed, Expected: ed.expected, Mode: mode}}
@@ -119,8 +184,8 @@ func (a *App) saveApproval(src approvalSource, ed *approvalEditor, mode string) 
 			}
 			ed.saving = false
 			if err != nil {
-				ed.err = err.Error()
-				ed.confirm = false
+				a.sendErr = "修改权限失败 · " + err.Error()
+				a.approvalEdit = nil
 			} else {
 				a.approvalMode = got
 				a.approvalEdit = nil

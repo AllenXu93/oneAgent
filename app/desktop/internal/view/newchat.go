@@ -544,21 +544,18 @@ func (a *App) newChatView(c *ui.Context) {
 						ta = a.applySlashCaret(ta)
 						a.slashMenu(c, ta, agentName, items, &nc.Draft)
 						a.quotaMenu(c, ta, nc.Engine)
-						markdownButton := a.markdownTools(c, ta, &nc.Draft)
 
 						if nc.forkFrom != "" {
 							ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
-								markdownButton()
 								ui.Text(c, a.forkContext(nc)).FontSize(10.5).TextColor(t.TextMuted).SingleLine().Grow(1).MinWidth(0).Tooltip(nc.Dir)
 								a.newChatSendButton(c, nc)
 							})
 						} else {
 							a.composerBar(c, func() {
-								if canAttach {
-									a.attachButtonFor(c, nc)
-									a.pasteImageButtonFor(c, nc)
+								if canAttach && attachmentButton(c).Clicked() {
+									a.pickAttachmentsForNewChat(nc)
 								}
-								markdownButton()
+								a.newApproval(c, nc)
 							}, func() {
 								a.newChatEngineChip(c, nc)
 								a.newChatModelChip(c, nc)
@@ -578,8 +575,6 @@ func (a *App) newChatView(c *ui.Context) {
 								a.newChatMachineChip(c, nc)
 								workspaceLabel = a.newChatWorkspaceChip(c, nc)
 								a.newChatWorktreeChip(c, nc)
-								ui.Checkbox(c, &nc.Interactive, "审批与问答").Disabled(nc.sending).
-									Tooltip("在此对话中处理智能体发起的权限请求和提问。远端需要新版网关和 daemon。")
 							})
 						}
 
@@ -735,7 +730,7 @@ func composerCLISpec(list []source.EngineInfo, ready bool, current string) pickS
 		}
 		options = append(options, pickOption{label: engineLabel(id), value: id, engine: id, checked: current == id, note: note, disabled: true})
 	}
-	return pickSpec{large: true, engine: current, min: 175, max: 420, triggerMax: 160, sections: []pickSection{{title: "选择 CLI", options: options}}}
+	return pickSpec{large: true, borderless: true, engine: current, min: 175, max: 420, triggerMax: 160, sections: []pickSection{{title: "选择 CLI", options: options}}}
 }
 
 func (a *App) newChatEngineChip(c *ui.Context, nc *newChatState) {
@@ -776,7 +771,7 @@ func (a *App) startModelChip(c *ui.Context, id string, info source.EngineInfo, c
 		opts = append(opts, pickOption{label: model, value: model, checked: model == *choice})
 	}
 	a.pickChip(c, id, label, "选择模型", pickSpec{
-		search: true, placeholder: "搜索模型", large: large,
+		search: true, placeholder: "搜索模型", large: large, borderless: large,
 		min: 180, max: 320, triggerMax: 170,
 		sections: []pickSection{{options: opts}},
 	}, func(v string) { *choice = v })
@@ -810,7 +805,7 @@ func (a *App) startEffortChip(c *ui.Context, id string, levels []string, choice 
 		display = "推理 · " + label
 	}
 	a.pickChip(c, id, display, "推理强度："+label, pickSpec{
-		large: large, min: 96, max: 180, triggerMax: 120,
+		large: large, borderless: large, min: 96, max: 180, triggerMax: 120,
 		sections: []pickSection{{options: opts}},
 	}, func(v string) { *choice = v })
 }

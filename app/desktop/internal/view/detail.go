@@ -187,11 +187,6 @@ func (a *App) headerIcons(c *ui.Context, show, compact bool) {
 		case paper || show:
 			a.headerIcon(c, infoMark, "会话详情：模型、用量与目录", a.headerDetail, func() {
 				a.headerDetail = !a.headerDetail
-				if a.headerDetail {
-					a.refreshQueued(a.selected)
-				} else if a.approvalEdit != nil && !a.approvalEdit.saving {
-					a.approvalEdit = nil
-				}
 			})
 			a.paperBookmarkButton(c)
 			if paper && !compact {
@@ -393,7 +388,6 @@ func (a *App) headerDetails(c *ui.Context) {
 	s := d.Session
 	ui.Column(c).Gap(5).Padding(2, 0, 2, 30).Children(func() {
 		a.headerDirectory(c, s)
-		a.sessionApproval(c, s)
 		if width := a.mainPaneWidth(c); width < headerCostWidth {
 			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 				if branch := a.sessionBranch(s); width < headerBranchWidth && branch != "" {

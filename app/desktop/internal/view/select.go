@@ -49,7 +49,8 @@ type pickSpec struct {
 	// large is the input area's explicit size: the trigger is tall enough to
 	// be a real button, and the panel's rows match it. Every other select
 	// keeps the compact form.
-	large bool
+	large      bool
+	borderless bool
 	// engine is the real engine ID whose icon heads the trigger, when the
 	// trigger chooses an agent.
 	engine   string
@@ -67,6 +68,9 @@ func (a *App) pickChip(c *ui.Context, id, label, tip string, spec pickSpec, pick
 	if spec.large {
 		// Keep the hit area even when adjacent values share one toolbar.
 		chip = ui.ButtonBase(c).Shrink(1).Gap(5).AlignItems(ui.Center).Height(32).Padding(0, 8).Radius(7).Border(1, t.Border).Background(t.Surface).Tooltip(tip)
+		if spec.borderless {
+			chip.Border(0, t.Surface).Padding(0, 5)
+		}
 		labelSize, arrowSize = 13, 9
 		if a.composerPaneWidth(c) < 620 {
 			chip.Padding(0, 5).Gap(3)

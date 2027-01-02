@@ -135,7 +135,7 @@ func (a *App) openSessionWithDraft(key string, keepDraft bool) {
 	a.reviews.jump = nil
 	a.slash = slashState{}
 	a.quota = nil
-	if a.pickOpen == "watch" {
+	if a.pickOpen == "watch" || a.pickOpen == "approval" || a.pickOpen == "new-approval" {
 		a.pickOpen = ""
 	}
 	if a.filePane != nil && a.filePane.origin.Key != "" {

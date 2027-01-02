@@ -82,6 +82,10 @@ func (m *draftMarkdown) parse(text string, t *ui.Theme) {
 				}
 			}
 			style(b.Start, b.End, 0, t.Accent)
+		case parser.TableRow:
+			if b.Header {
+				style(b.Start, b.End, 600, t.Text)
+			}
 		case parser.Heading:
 			style(b.Start, b.End, 700, t.Text)
 		case parser.Quote:
@@ -95,7 +99,12 @@ func (m *draftMarkdown) parse(text string, t *ui.Theme) {
 					style(in.Start, in.Start+2, 400, t.TextMuted)
 					style(in.End-2, in.End, 400, t.TextMuted)
 				}
-			case parser.Link, parser.Code:
+			case parser.Emphasis:
+				// TextArea supports weight and colour. Keep delimiters editable.
+				style(in.Start, in.End, 500, t.Accent)
+			case parser.Strikethrough:
+				style(in.Start, in.End, 0, t.TextMuted)
+			case parser.Link, parser.Image, parser.Code, parser.Math, parser.FootnoteRef:
 				style(in.Start, in.End, 0, t.Accent)
 			}
 		}
@@ -112,6 +121,13 @@ func (m *draftMarkdown) parse(text string, t *ui.Theme) {
 					line: line, start: offsets[start], end: offsets[start+len(s)],
 					quote: len(p[1]), step: len(p[3]) + 1, indent: s[:pos-start], mark: p[3],
 				})
+				if p[5] != "" {
+					box := pos + len(p[3]) + len(p[4])
+					style(box, box+3, 600, t.Accent)
+					if p[5][1] != ' ' {
+						style(box+3, start+len(s), 0, t.TextMuted)
+					}
+				}
 				if len(p[3]) == 1 {
 					// Zero alpha means "inherit" to TextRanges.
 					style(pos, pos+1, 0, ui.Color{A: 1})
@@ -159,7 +175,14 @@ func (m *draftMarkdown) continueLine(input ui.Element, at int) {
 	marker := p[3]
 	if len(marker) > 1 {
 		number, _ := strconv.Atoi(marker[:len(marker)-1])
-		marker = strconv.Itoa(number+1) + marker[len(marker)-1:]
+		next := strconv.Itoa(number + 1)
+		if len(next) > 9 {
+			return
+		}
+		if zeros := len(marker) - 1 - len(next); zeros > 0 {
+			next = strings.Repeat("0", zeros) + next
+		}
+		marker = next + marker[len(marker)-1:]
 	}
 	prefix := p[1] + p[2] + marker + p[4]
 	if p[5] != "" {
@@ -193,6 +216,7 @@ func (m *draftMarkdown) indent(input ui.Element, at int) {
 }
 
 func (a *App) markdownInput(c *ui.Context, input ui.Element, draft *string) {
+	markdownShortcuts(input, *draft)
 	m := ui.Local(input, "markdown-input", func() draftMarkdown { return draftMarkdown{} })
 	input.ObserveInput(func(ev ui.InputEvent) {
 		if ev.Kind == ui.InputKeyDown {

@@ -351,7 +351,6 @@ func (a *App) composer(c *ui.Context) {
 				a.watchPanel(c, ta)
 			}
 
-			markdownButton := a.markdownTools(c, ta, &a.draft)
 			hasDraft := strings.TrimSpace(a.draft) != "" || !preparing && (len(a.quotes) > 0 || len(a.attachments) > 0)
 			canSend := !inflight && hasDraft
 			if preparing {
@@ -359,10 +358,13 @@ func (a *App) composer(c *ui.Context) {
 			}
 			stopping := !preparing && running
 			attachmentActions := func() {
-				a.attachButton(c)
-				a.pasteImageButton(c)
-				markdownButton()
+				btn := attachmentButton(c)
+				if btn.Clicked() {
+					a.pickAttachments()
+				}
+
 				if !preparing {
+					a.sessionApproval(c, s)
 					a.conversationActions(c, s)
 				}
 			}
@@ -414,10 +416,9 @@ func (a *App) composer(c *ui.Context) {
 	})
 }
 
-// attachButton opens the file picker; dropping and pasting work too.
-func (a *App) attachButton(c *ui.Context) {
+func attachmentButton(c *ui.Context) ui.Element {
 	t := c.Theme()
-	btn := ui.ButtonBase(c).Width(26).Height(26).Radius(13).
+	btn := ui.ButtonBase(c).Size(30, 30).Radius(15).
 		Justify(ui.Center).AlignItems(ui.Center).
 		Role(ui.RoleButton).Label("添加附件").Tooltip("添加附件：选择文件、拖入窗口或粘贴")
 	if btn.Hovered() {
@@ -428,11 +429,9 @@ func (a *App) attachButton(c *ui.Context) {
 		if btn.Hovered() {
 			color = t.Text
 		}
-		ui.Icon(c, plusMark).Size(14, 14).TextColor(color)
+		ui.Icon(c, plusMark).Size(16, 16).TextColor(color)
 	})
-	if btn.Clicked() {
-		a.pickAttachments()
-	}
+	return btn
 }
 
 // stopButton stays available while the user writes a follow-up.

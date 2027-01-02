@@ -49,6 +49,11 @@ func TestMarkdownInputNewChat(t *testing.T) {
 	w.Frame()
 	for _, tc := range []struct{ src, want string }{
 		{"9. 第一行", "9. 第一行\n10. "},
+		{"+ 带符号", "+ 带符号\n+ "},
+		{"009) 第九条", "009) 第九条\n010) "},
+		{"1. [x] 完成", "1. [x] 完成\n2. [ ] "},
+		{"> > 嵌套引用", "> > 嵌套引用\n> > "},
+		{"~~~go", "~~~go\n\n~~~"},
 		{"- [x] 完成", "- [x] 完成\n- [ ] "},
 		{"> 说明", "> 说明\n> "},
 		{"> - 说明", "> - 说明\n> - "},
@@ -152,5 +157,39 @@ func TestMarkdownInputCompositionAndPaste(t *testing.T) {
 	w.Key(ui.Cmd, ui.KeyV)
 	if a.draft != text {
 		t.Fatalf("paste was reformatted: %q", a.draft)
+	}
+}
+
+func TestMarkdownInputStylesPreserveSource(t *testing.T) {
+	theme := &ui.Theme{Text: ui.RGBA(10, 10, 10, 1), TextMuted: ui.RGBA(55, 55, 55, 1), Accent: ui.RGBA(33, 107, 155, 1)}
+	for _, tc := range []struct {
+		src    string
+		weight int
+		color  ui.Color
+	}{
+		{"# 标题", 700, theme.Text},
+		{"__粗体__", 700, ui.Color{}},
+		{"_强调_", 500, theme.Accent},
+		{"~~已撤销~~", 0, theme.TextMuted},
+		{"[网页](https://example.org)", 0, theme.Accent},
+		{"![图片](./test.png)", 0, theme.Accent},
+		{"`代码`", 0, theme.Accent},
+		{"- [X] 完成", 600, theme.Accent},
+		{"| 名称 | 状态 |\n| --- | --- |\n| 测试 | 完成 |", 600, theme.Text},
+	} {
+		var m draftMarkdown
+		m.parse(tc.src, theme)
+		found := false
+		for _, r := range m.ranges {
+			if r.Start < 0 || r.End > len([]rune(tc.src)) || r.End <= r.Start {
+				t.Fatalf("invalid range for %q: %+v", tc.src, r)
+			}
+			if r.Weight == tc.weight && r.Color == tc.color {
+				found = true
+			}
+		}
+		if !found || m.text != tc.src {
+			t.Errorf("missing formatting for %q: %+v", tc.src, m.ranges)
+		}
 	}
 }

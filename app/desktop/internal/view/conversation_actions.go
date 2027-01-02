@@ -207,8 +207,9 @@ func (a *App) conversationActions(c *ui.Context, s model.Session) {
 		}
 		sections = append(sections, pickSection{title: "续聊关联对话", options: options})
 	}
-	a.pickChip(c, "conversation-actions", "对话操作", "交接、续聊或发到其他工作区",
-		pickSpec{min: 164, max: 360, sections: sections}, func(value string) {
+	button := a.composerMenuButton(c, "conversation-actions", "交接", "交接、续聊或发到其他工作区", false, false)
+	a.pickOpenOn(c, button, "conversation-actions",
+		pickSpec{large: true, min: 184, max: 360, sections: sections}, func(value string) {
 			switch value {
 			case "handoff":
 				if a.reviews.busy {
