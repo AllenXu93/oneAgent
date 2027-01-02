@@ -2,8 +2,10 @@ package view
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/AllenXu93/oneAgent/engine"
@@ -86,5 +88,42 @@ func TestInteractionApprovalRetry(t *testing.T) {
 	window.Frame()
 	if window.HasText("允许一次") {
 		t.Fatal("stale approval")
+	}
+}
+
+func TestInteractionFileApprovalCollapsesLongWrite(t *testing.T) {
+	src := &actionSource{fakeSource: newFakeSource(t)}
+	a := New(src)
+	a.detail.Session.ManagedID = "managed"
+	a.detail.Session.Status = "in_progress"
+	const path = "/repo/site/article.md"
+	body := strings.Repeat("正文\n", 2500) + "最后一行"
+	raw, _ := json.Marshal(map[string]any{"Content": body, "Path": path, "Overwrite": true})
+	input, _ := json.Marshal(engine.Action{ID: "write", Kind: "files", Reason: "File site/article.md", Command: path + "\n" + string(raw), Decisions: []string{"accept", "decline"}})
+	a.detail.Actions = engine.PendingActions([]engine.Event{{TurnID: "t", Type: engine.TypeNotice, Kind: engine.ActionRequested, CallID: "write", Input: input}})
+	w := ui.NewTester(a.agentActions, 470, 610)
+	w.Frame()
+	if !w.HasText("允许覆盖文件？") || !w.HasText(path) || !w.HasText("允许一次") || !w.HasText("拒绝") || !w.HasText("查看完整内容") || w.HasText(body) {
+		t.Fatalf("missing compact write card: %.250s", strings.Join(w.Texts(), ","))
+	}
+	if err := w.Click("查看完整内容"); err != nil {
+		t.Fatal(err)
+	}
+	w.Frame()
+	if !w.HasText(body) || !w.HasText("收起内容") || len(src.sent) != 0 {
+		t.Fatal("preview must show decoded text without confirming")
+	}
+	if err := w.Click("收起内容"); err != nil {
+		t.Fatal(err)
+	}
+	w.Frame()
+	if w.HasText(body) {
+		t.Fatal("write remained open")
+	}
+	if err := w.Click("拒绝"); err != nil {
+		t.Fatal(err)
+	}
+	if len(src.sent) != 1 || src.sent[0].ActionID != "write" || src.sent[0].Answer.Decision != "decline" {
+		t.Fatal(src.sent)
 	}
 }

@@ -1291,6 +1291,19 @@ test('only unresolved owned actions show choices and submit selected labels, not
     buttons.clear()
     return renderToStaticMarkup(createElement(AgentActions, { events, session: 's' }))
   }
+  const body = '正文\n'.repeat(2400) + '最后一行'
+  const write = { ...permission, input: { ...permission.input, kind: 'files', command: body,
+    reason: '/repo/article.md', write: { path: '/repo/article.md', overwrite: true } } }
+  const compact = render(write)
+  assert.match(compact, /允许覆盖文件/)
+  assert.equal(compact.split('/repo/article.md').length, 2)
+  assert.doesNotMatch(compact, /最后一行/)
+  buttons.get('查看完整内容').onPress()
+  assert.match(render(write), /最后一行/)
+  buttons.get('收起内容').onPress()
+  assert.doesNotMatch(render(write), /最后一行/)
+  assert.equal(replies.length, 0)
+  hooks.length = 0
   assert.equal(render({ ...ask, imported: true }), '')
   assert.equal(render(ask, { ...ask, kind: 'agent_action_resolved' }), '')
   assert.equal(render(ask, { type: 'user', turn_id: 'next' }), '')

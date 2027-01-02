@@ -36,7 +36,7 @@ func (a *App) liveSteps(c *ui.Context, v transcriptView, turn *model.Turn, messa
 		}
 	}
 	a.liveStepGroup(c, v, group)
-	if !running {
+	if !running || len(v.detail.Actions) != 0 {
 		return
 	}
 	last := turn.Blocks[len(turn.Blocks)-1]
@@ -133,7 +133,7 @@ func (a *App) summarySteps(c *ui.Context, v transcriptView, t *model.Turn, b *mo
 	if g.Failed > 0 {
 		label += fmt.Sprintf(" · %d 次失败", g.Failed)
 	}
-	if g.DurationMS > 0 {
+	if g.DurationMS >= 50 {
 		label += fmt.Sprintf(" · %.1f 秒", float64(g.DurationMS)/1000)
 	}
 	var full *model.Turn

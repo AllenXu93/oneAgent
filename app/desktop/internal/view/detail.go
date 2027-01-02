@@ -396,13 +396,13 @@ func (a *App) headerDetails(c *ui.Context) {
 			case "default":
 				policy = "默认策略"
 			case "native":
-				policy = "沿用原会话"
+				policy = "由原生 CLI 决定"
 			case "interactive":
 				policy = "交互审批"
 			case "no-tools":
 				policy = "禁用工具"
 			case "bypass":
-				policy = "跳过审批"
+				policy = "Full · 跳过审批"
 			}
 		}
 		ui.Text(c, "权限 · "+policy).FontSize(11.5).TextColor(t.TextMuted).SingleLine()

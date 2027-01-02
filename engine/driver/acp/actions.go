@@ -37,10 +37,15 @@ func Permission(raw json.RawMessage, session string) (action.Request, bool) {
 			details = append(details, loc.Path)
 		}
 	}
-	if len(tool.RawInput) > 0 && string(tool.RawInput) != "null" {
-		details = append(details, string(tool.RawInput))
+	if tool.Kind == "edit" {
+		ProjectWrite(&a, details, tool.RawInput)
 	}
-	a.Command = strings.Join(details, "\n")
+	if a.Write == nil {
+		if len(tool.RawInput) > 0 && string(tool.RawInput) != "null" {
+			details = append(details, string(tool.RawInput))
+		}
+		a.Command = strings.Join(details, "\n")
+	}
 	if a.Command == "" && a.Reason == "" {
 		return action.Request{}, false
 	}
@@ -69,4 +74,31 @@ func Permission(raw json.RawMessage, session string) (action.Request, bool) {
 		}
 		return map[string]any{"outcome": outcome}
 	}}, true
+}
+
+// ProjectWrite recognizes agy's whole-file edit. Preserve the complete
+// original details for other tools, extra arguments or ambiguous targets.
+func ProjectWrite(a *action.Action, locations []string, raw json.RawMessage) {
+	var input struct {
+		Path      string
+		Content   *string
+		Overwrite *bool
+	}
+	var fields map[string]json.RawMessage
+	if len(raw) > 64<<10 || json.Unmarshal(raw, &input) != nil || input.Path == "" ||
+		input.Content == nil || input.Overwrite == nil || json.Unmarshal(raw, &fields) != nil || len(fields) != 3 {
+		return
+	}
+	for _, path := range locations {
+		if path != input.Path {
+			return
+		}
+	}
+	// Keep a recognizable path for clients predating the write field.
+	if title, ok := strings.CutPrefix(a.Reason, "File "); a.Reason == "" ||
+		ok && (title == input.Path || strings.HasSuffix(input.Path, "/"+title)) {
+		a.Reason = input.Path
+	}
+	a.Write = &action.FileWrite{Path: input.Path, Overwrite: *input.Overwrite}
+	a.Command = *input.Content
 }

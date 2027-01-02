@@ -272,3 +272,29 @@ echo '{"id":4294967296,"result":{"stopReason":"end_turn"}}'
 		})
 	}
 }
+
+func TestAdoptedAgyExplicitBypass(t *testing.T) {
+	bin := script(t, `
+case "$*" in *--dangerously-skip-permissions*) ;; *) exit 3;; esac
+read -r init
+echo '{"id":1,"result":{"protocolVersion":1,"agentInfo":{"version":"1.6.7"},"agentCapabilities":{"loadSession":true}}}'
+read -r load
+case "$load" in *session/load*owned*) ;; *) exit 4;; esac
+echo '{"id":2,"result":{"sessionId":"owned","configOptions":[{"id":"mode","currentValue":"default","options":[{"value":"accept-edits"}]}]}}'
+read -r setting
+case "$setting" in *session/set_config_option*accept-edits*) ;; *) exit 5;; esac
+echo '{"id":3,"result":{"configOptions":[{"id":"mode","currentValue":"accept-edits"}]}}'
+read -r prompt
+case "$prompt" in *session/prompt*) ;; *) exit 6;; esac
+echo '{"id":4294967296,"result":{"stopReason":"end_turn"}}'
+`)
+	ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
+	defer cancel()
+	turn, err := (agyDriver{}).Start(ctx, Request{CWD: t.TempDir(), Bin: bin, Resume: "owned", NativePermissions: true, UnsafeBypass: true, Prompt: "write"}, Sink{NativeID: func(string) {}, Event: func(Event) {}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result := <-turn.Done; result.Err != nil {
+		t.Fatal(result.Err)
+	}
+}

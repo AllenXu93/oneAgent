@@ -500,6 +500,9 @@ func intermediateBlocks(t *model.Turn) []*model.Block {
 		case model.BlockUser, model.BlockError, model.BlockCompact, model.BlockWatch, model.BlockWriterWait:
 			continue
 		case model.BlockNotice:
+			if b.Action != nil {
+				continue // The composer owns approval prompts and resolutions.
+			}
 			// Codex queues record this status transition as an untyped notice.
 			if b.Text == "Codex 已在原会话开始执行。" {
 				continue

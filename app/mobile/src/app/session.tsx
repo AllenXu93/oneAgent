@@ -1025,7 +1025,7 @@ function ConversationScreen({ scope }: { scope: string }) {
   const runningTurnID = awaitingTurn
     ? cancelTarget(running && activeTurn === receiptID && activeTurn !== latestID, activeTurn)
     : cancelTarget(running, latestID) ?? cancelTarget(running, activeTurn)
-  const policy: Record<string, string> = { default: '默认策略', native: '沿用原会话', interactive: '交互审批', bypass: '跳过审批', 'no-tools': '禁用工具' }
+  const policy: Record<string, string> = { default: '默认策略', native: '由原生 CLI 决定', interactive: '交互审批', bypass: 'Full · 跳过审批', 'no-tools': '禁用工具' }
 
   async function command(kind: 'cancel' | 'stop', turnID?: string) {
     if (stoppingNow.current) return
