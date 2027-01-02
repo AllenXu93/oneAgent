@@ -227,7 +227,7 @@ func TestResultReviewKeepsConversationVisible(t *testing.T) {
 			click("收起侧边栏")
 			collapsed, hasCollapsed := tt.Find("展开侧边栏")
 			collapsedFiles, hasCollapsedFiles := tt.Find("文件改动")
-			if !hasCollapsed || collapsed != nav || tt.HasText("新建对话") || !hasCollapsedFiles ||
+			if !hasCollapsed || collapsed.X >= nav.X || collapsed.Y != nav.Y || tt.HasText("新建对话") || !hasCollapsedFiles ||
 				collapsedFiles.X < size.minimumChat || collapsedFiles.X >= files.X ||
 				a.results.panel != p || p.patch == nil || p.patch.FileID != "two" {
 				t.Fatalf("collapsing navigation should leave the same patch open with more space: files=%+v", collapsedFiles)

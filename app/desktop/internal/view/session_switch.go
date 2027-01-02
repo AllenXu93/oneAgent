@@ -15,7 +15,7 @@ func (a *App) startSessionSwitch() {
 	if a.newChat != nil {
 		a.newChat.cancelWaiting()
 	}
-	a.chooseSessionFor(switchHere)
+	a.chooseSessionFor(switchSearch)
 }
 
 func (a *App) sessionSwitcher(c *ui.Context) {
@@ -35,18 +35,8 @@ func (a *App) sessionSwitcher(c *ui.Context) {
 				title := [...]string{"搜索", "在新标签页打开", "在右侧分屏打开"}[a.tabs.target]
 				ui.Text(c, title).Role(ui.RoleHeading).FontSize(15).FontWeight(600)
 				ui.Spacer(c)
-				if a.tabs.target == switchHere {
-					if a.tabsAvailable() && width >= minSessionPair {
-						index := 0
-						if a.tabs.searchInTab {
-							index = 1
-						}
-						if ui.Segmented(c, &index, "右侧分屏", "新标签页").FontSize(12).Tooltip("选择搜索结果的打开方式").Changed() {
-							a.tabs.searchInTab = index == 1
-							changed = true
-						}
-					}
-					changed = a.searchCheckbox(c) || changed
+				if a.tabs.target == switchSearch {
+					changed = a.searchCheckbox(c)
 				}
 			})
 			placeholder := "搜索标题、Agent 或目录"
@@ -142,12 +132,8 @@ func (a *App) switchResults(c *ui.Context, input ui.Element) {
 		a.pickOpen, a.pickQuery = "", ""
 		a.stopMessageSearch()
 		switch a.tabs.target {
-		case switchHere:
-			destination := switchBeside
-			if a.tabs.searchInTab || a.layoutWidth < minSessionPair {
-				destination = switchNewTab
-			}
-			if a.openTabAt(row.Key, destination, hit) {
+		case switchSearch:
+			if a.openTabAt(row.Key, switchNewTab, hit) {
 				break
 			}
 			if hit != nil {

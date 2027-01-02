@@ -80,11 +80,6 @@ func (a *App) resumingChat(c *ui.Context, turns []*model.Turn) bool {
 // openSession loads a session's structured detail, prices it once, and keeps
 // the result for the sidebar row and for returning to it.
 func (a *App) openSession(key string) {
-	// Switching the searched peer to the main pane can load older history.
-	if hit := a.tabs.searchHit; hit != nil && key == a.tabs.right && key == hit.key && hit.turn != "" {
-		a.openMessageHit(*hit)
-		return
-	}
 	a.completions.target = source.TurnCompletion{}
 	a.openSessionRoute(key)
 }

@@ -31,7 +31,14 @@ func (s *messageSearchSource) ReadEarlier(_ context.Context, key string, before 
 	return source.ConversationWindow{Events: s.older[key]}, nil
 }
 
-func TestMessageSearchOlderHitInSideConversation(t *testing.T) {
+// Search reads one page at a time. The synchronous conversation reader
+// used by the tester returns the complete transcript.
+func (s *messageSearchSource) Events(ctx context.Context, key string) ([]engine.Event, error) {
+	latest, err := s.fakeSource.Events(ctx, key)
+	return slices.Concat(s.older[key], latest), err
+}
+
+func TestMessageSearchOlderHitInNewTab(t *testing.T) {
 	f := newFakeSource(t)
 	key := f.rows[1].Key
 	f.events[key] = []engine.Event{{Type: engine.TypeUser, TurnID: "new", Text: "latest question"}}
@@ -46,19 +53,15 @@ func TestMessageSearchOlderHitInSideConversation(t *testing.T) {
 	w.Key(0, ui.KeyEnter)
 	w.Frame()
 	w.Frame()
-	if a.tabs.searchHit == nil || a.tabs.searchHit.turn != "old" || !w.HasText("匹配消息") || !w.HasText("latest question") {
-		t.Fatal("missing old hit alongside recent messages")
+	if a.selected != key || a.tabs.right != "" || len(a.tabs.keys) != 2 || !a.completions.searchTarget || a.completions.searchQuestion || a.completions.target.TurnID != "" || !w.HasText("older excerpt") {
+		t.Fatal("older reply did not open in a tab")
 	}
 	rows := slices.Clone(a.sessions)
 	rows[1].Updated = time.Now().Add(time.Minute)
 	a.setSessions(rows)
 	w.Frame()
-	if a.tabs.right != key || a.tabs.searchHit == nil {
-		t.Fatal("reorder closed peer")
-	}
-	clickAccess(t, w, "退出分屏")
-	if a.tabs.searchHit != nil {
-		t.Fatal("closing the peer retained an excerpt")
+	if a.selected != key || len(a.tabs.keys) != 2 {
+		t.Fatal("reorder changed the active tab")
 	}
 }
 
@@ -105,12 +108,8 @@ func TestMessageSearchOptInAndScope(t *testing.T) {
 	w.Frame()
 	clickAccess(t, w, "打开消息 · Wire the desktop · C++")
 	w.Frame()
-	if a.tabs.right != key || a.tabs.searchHit == nil || a.selected != initial || a.draft != "keep draft" || a.pickOpen != "" || a.messageSearch != nil {
-		t.Fatal("message result did not open beside the active session")
-	}
-	clickAccess(t, w, "切换到主区")
-	if a.selected != key {
-		t.Fatal("did not open search result")
+	if a.selected != key || a.tabs.right != "" || !a.completions.searchQuestion || !slices.Equal(a.tabs.keys, []string{initial, key}) || a.draft != "" {
+		t.Fatal("message result did not open in its own tab")
 	}
 	w.Frame()
 	if a.pickOpen != "" || a.messageSearch != nil || a.pickQuery != "" {
@@ -179,11 +178,9 @@ func TestMessageSearchKeyboard(t *testing.T) {
 	w.Key(0, ui.KeyEnter)
 	w.Frame()
 	w.Frame()
-	if a.tabs.preview == nil || !a.tabs.preview.matchShown || a.tabs.right != f.rows[1].Key || a.selected != f.rows[0].Key || a.pickOpen != "" {
-		t.Fatal("did not anchor the side conversation at the match")
+	if a.tabs.preview != nil || a.tabs.right != "" || len(a.tabs.keys) != 2 || a.pickOpen != "" {
+		t.Fatal("did not open the selected message in a tab")
 	}
-	clickAccess(t, w, "切换到主区")
-	w.Frame()
 	if a.selected != f.rows[1].Key || a.completions.target.TurnID != "" || !a.completions.searchQuestion {
 		t.Fatal("did not jump to the matching question")
 	}
@@ -215,7 +212,7 @@ func TestMessageSearchDropsRemovedRowsAndClearsQuery(t *testing.T) {
 	w.Key(0, ui.KeyEnter)
 	w.Frame()
 	w.Frame()
-	if a.tabs.right != key || !w.HasText("匹配消息") {
+	if a.selected != key || a.tabs.right != "" || !w.HasText("historical excerpt") {
 		t.Fatal("missing legacy message excerpt")
 	}
 	w.Key(ui.Cmd|ui.Shift, ui.KeyF)
@@ -225,7 +222,7 @@ func TestMessageSearchDropsRemovedRowsAndClearsQuery(t *testing.T) {
 	w.Frame()
 	a.setSessions(slices.DeleteFunc(slices.Clone(a.sessions), func(s model.Session) bool { return s.Key == key }))
 	w.Frame()
-	if a.messageSearch == nil || len(a.messageSearch.hits) != 0 || a.tabs.preview != nil || a.tabs.searchHit != nil {
+	if a.messageSearch == nil || len(a.messageSearch.hits) != 0 || a.tabs.preview != nil {
 		t.Fatal("removed session remained visible")
 	}
 	clickAccess(t, w, "清空搜索")
@@ -281,8 +278,8 @@ func TestMessageSearchCheckboxCombinesAndCancels(t *testing.T) {
 	w.Key(0, ui.KeyEnter)
 	w.Frame()
 	w.Frame()
-	if a.tabs.searchHit == nil || a.tabs.right != key || a.pickOpen != "" || a.selected != f.rows[0].Key {
-		t.Fatal("enter did not open the message result beside the current session")
+	if a.tabs.right != "" || a.pickOpen != "" || a.selected != key || len(a.tabs.keys) != 2 {
+		t.Fatal("enter did not open the message result in a tab")
 	}
 	w.Key(ui.Cmd, ui.KeyK)
 	w.Frame()

@@ -177,6 +177,9 @@ func (a *App) sidebarTitleBar(c *ui.Context, expanded bool, toggle func()) {
 	}
 	ui.Row(c).FillWidth().Height(max(34, bar.Height)).Padding(0, 0, 0, bar.Left+8).
 		AlignItems(ui.Center).DragWindow().Children(func() {
+		if expanded {
+			ui.Spacer(c)
+		}
 		btn := ui.ButtonBase(c).Margin(0, 10, 0, 0).Role(ui.RoleButton).Label(label).Tooltip(label).Size(28, 26).
 			Radius(7)
 		if btn.Hovered() {

@@ -197,7 +197,7 @@ func TestNormalSessionHeaderTopEdgeAndToolbar(t *testing.T) {
 
 			// The system traffic-light inset must stay clear of the sidebar toggle.
 			toggle, ok := w.Access("收起侧边栏")
-			if !ok || toggle.Bounds.X < testTitleBarLeft || toggle.Bounds.Y >= testTitleBarHeight {
+			if !ok || toggle.Bounds.X < testTitleBarLeft || toggle.Bounds.Y >= testTitleBarHeight || toggle.Bounds.X+toggle.Bounds.W < testSidebarWidth-16 || toggle.Bounds.X+toggle.Bounds.W > testSidebarWidth {
 				t.Fatalf("expanded sidebar toggle overlaps window controls or missing: %+v", toggle)
 			}
 
@@ -260,8 +260,8 @@ func TestNormalSessionHeaderTopEdgeAndToolbar(t *testing.T) {
 			}
 			w.Frame()
 			expand, ok := w.Access("展开侧边栏")
-			if !ok || expand.Bounds != toggle.Bounds || app.selected != "m:a" || app.draft != "顶边布局草稿" {
-				t.Fatalf("collapsed expand entry moved or lost state: %+v vs %+v", expand.Bounds, toggle.Bounds)
+			if !ok || expand.Bounds.X < testTitleBarLeft || expand.Bounds.X > testTitleBarLeft+16 || expand.Bounds.Y != toggle.Bounds.Y || app.selected != "m:a" || app.draft != "顶边布局草稿" {
+				t.Fatalf("collapsed expand entry misplaced or lost state: %+v vs %+v", expand.Bounds, toggle.Bounds)
 			}
 			clickAccess(t, w, "展开侧边栏")
 			if app.sidebarCollapsed || app.sidebarWidth != testSidebarWidth {

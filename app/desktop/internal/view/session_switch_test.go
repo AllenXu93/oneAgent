@@ -35,12 +35,8 @@ func TestSessionSwitchKeyboardPreservesDraftAndOrder(t *testing.T) {
 	w.Key(0, ui.KeyEnter)
 	w.Frame()
 	w.Frame()
-	if a.tabs.right != "c:codex:n1" || a.tabs.preview == nil || a.pickOpen != "" || a.draft != "未发送" || a.selected != "m:a" || !a.sidebarCollapsed {
-		t.Fatal("search did not open the frozen selection on the right")
-	}
-	clickAccess(t, w, "切换到主区")
-	if a.selected != "c:codex:n1" || a.draft != "" {
-		t.Fatal("failed to promote peer")
+	if a.selected != "c:codex:n1" || a.tabs.right != "" || a.tabs.preview != nil || a.pickOpen != "" || a.draft != "" || !a.sidebarCollapsed || !slices.Equal(a.tabs.keys, []string{"m:a", "c:codex:n1"}) {
+		t.Fatalf("search did not open the frozen selection in a new tab: %s %v", a.selected, a.tabs.keys)
 	}
 	open()
 	w.Type("pricing")
@@ -48,10 +44,9 @@ func TestSessionSwitchKeyboardPreservesDraftAndOrder(t *testing.T) {
 	w.Key(0, ui.KeyEnter)
 	w.Frame()
 	w.Frame()
-	if a.tabs.right != "m:a" || a.pickOpen != "" {
-		t.Fatal("did not reopen right peer")
+	if len(a.tabs.keys) != 2 || a.tabs.right != "" || a.pickOpen != "" {
+		t.Fatal("search should reuse the existing tab")
 	}
-	clickAccess(t, w, "切换到主区")
 	if a.selected != "m:a" || a.draft != "未发送" || a.query != "" {
 		t.Fatalf("return to %q draft=%q search=%q", a.selected, a.draft, a.query)
 	}
@@ -73,7 +68,7 @@ func TestSessionSwitchCompactClickAndClose(t *testing.T) {
 	a.sidebarCollapsed = true
 	w := ui.NewTester(a.View, 760, 520)
 	w.Frame()
-	w.Key(ui.Cmd, ui.KeyK)
+	w.Key(ui.Cmd, ui.KeyD)
 	w.Frame()
 	w.Type("desktop")
 	w.Frame()
@@ -168,8 +163,8 @@ func TestSessionSwitchEscapeKeepsReview(t *testing.T) {
 	w.Key(0, ui.KeyEnter)
 	w.Frame()
 	w.Frame()
-	if a.results.panel != nil || a.tabs.preview == nil || a.tabs.right != "c:codex:n1" {
-		t.Fatal("review hid the selected side conversation")
+	if a.results.panel != nil || a.tabs.preview != nil || a.tabs.right != "" || a.selected != "c:codex:n1" {
+		t.Fatal("review hid the selected tab")
 	}
 }
 
@@ -264,15 +259,8 @@ func TestSidebarSearchDestination(t *testing.T) {
 	w.Frame()
 	w.Type("pagination")
 	w.Frame()
-	if !w.HasText("右侧分屏") || !w.HasText("新标签页") {
+	if w.HasText("右侧分屏") || w.HasText("新标签页") || a.pickQuery != "pagination" {
 		t.Fatal(w.Texts())
-	}
-	if err := w.Click("新标签页"); err != nil {
-		t.Fatal(err)
-	}
-	w.Frame()
-	if !a.tabs.searchInTab || a.pickQuery != "pagination" {
-		t.Fatalf("tab %v query %q", a.tabs.searchInTab, a.pickQuery)
 	}
 	w.Key(0, ui.KeyEnter)
 	w.Frame()
@@ -282,14 +270,7 @@ func TestSidebarSearchDestination(t *testing.T) {
 	}
 	w.Key(ui.Cmd|ui.Shift, ui.KeyF)
 	w.Frame()
-	if a.tabs.searchInTab {
-		t.Fatal("a new search should default to the right pane")
-	}
 	w.Type("完整消息")
-	w.Frame()
-	if err := w.Click("新标签页"); err != nil {
-		t.Fatal(err)
-	}
 	w.Frame()
 	w.Key(0, ui.KeyEnter)
 	w.Frame()
