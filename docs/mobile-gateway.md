@@ -70,7 +70,9 @@ TLS 保护到连接终止点的传输，网关可以读取正文。会话级加�
 
 ## 3. API（Phase 0）
 
-手机会话正文只使用消息事件。实时订阅和历史分页共用同一份事件记录，默认按 200 条存储事件分窗，`previous_cursor` 用于继续向前读取。单条消息正文和附件不使用 `view=summary` 的预览或预算。工具调用在手机本地折叠，展开时可用 `view=turn` 读取该轮的工具详情，不能用详情覆盖已显示的正文。
+手机和 Web 的对话模式用 `view=summary&ordered=true&include_replies=true&tail=20` 读取首页和历史。响应中的 `ordered: true` 表明 `turns[].blocks` 按原顺序保留每次输入、插话、中间回复、最终回复、图片引用和通知。连续的工具调用和思考合为一个 `steps` 块，包含数量、类型、执行状态和可计算的耗时。展开时按 `turn_key` 请求 `view=turn`，只显示 `[from, to)` 对应的执行块，保留原来的正文和阅读位置。
+
+历史翻页使用 `previous_cursor`，独立于实时订阅的 `next_cursor`。执行中用实时事件补齐最新消息，结束后刷新摘要。旧网关未返回 `ordered: true` 时客户端继续使用事件记录，避免用旧摘要中的预览替换正文。工具模式仍能读取完整事件。
 
 常规 API 和原生客户端的 WebSocket 使用 `Authorization: Bearer <token>`。`/healthz` 可匿名访问。浏览器使用同源的 `/v1/stream/browser`，网关检查 Origin 和子协议，在 5 秒内只接收一条不超过 8 KiB 的认证文本帧 `{"token":"…"}`。认证通过后才允许订阅。URL 和子协议中均不包含令牌。反向代理须转发 WebSocket 升级头，并保留原始 Host。
 
@@ -82,7 +84,7 @@ TLS 保护到连接终止点的传输，网关可以读取正文。会话级加�
 | `GET /v1/sessions` | 列表，支持 `machine/engine/cwd/workspace/workspace_id/active/managed/archived/limit`；`limit=0` 表示全部 | read |
 | `GET /v1/sessions/{ref}` | 单会话 | read |
 | `GET /v1/sessions/{ref}/cost` | 该会话按网关注价表汇总的调用、token、缓存命中与费用 | read |
-| `GET /v1/sessions/{ref}/events?view=summary` | 按完整轮次返回 `turns`，`tail` 默认 20 轮，最多 50 轮。用 `previous_cursor` 作为下一次的 `before`，失效返回 409。首页保留最近一条完整回复。可选 `include_replies=true`，每页另用 512 KiB 按从新到旧的顺序保留完整回复及其内容片段。`reply_truncated=true` 表示仍需按轮次补读。此游标与实时订阅独立 | read |
+| `GET /v1/sessions/{ref}/events?view=summary` | `tail` 默认 20，最大可请求 50。开启 `ordered=true` 后每页最多 20 个完整轮次，从最新一轮向前按 512 KiB 的序列化行预算装页。单轮超出预算时单独返回，不截断正文。用 `previous_cursor` 作为下一次的 `before`，失效返回 409。仅传 `include_replies=true` 时额外保留旧客户端字段。两者都省略时使用旧版紧凑摘要 | read |
 | `GET /v1/sessions/{ref}/events?view=turn&turn_key=…` | 按轮次的 `key` 返回单轮 `turn` 和完整消息块 | read |
 | `GET /v1/sessions/{ref}/events` | transcript，`view=chat|full|raw`，`after`/`tail` 游标；`all=true` 忽略默认的 200 条上限 | read |
 | `GET /v1/sessions/{ref}/file?path=…` | 只读预览会话工作目录内的一个文件；路径由源机器按会话 CWD 校验，文本最多 256 KiB，图片（png/jpeg/gif/webp）最多 8 MiB | read |

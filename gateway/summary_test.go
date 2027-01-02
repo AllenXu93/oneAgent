@@ -90,3 +90,38 @@ func TestSummaryHistoryGroupsLateEventsWithTheirOriginalTurn(t *testing.T) {
 		}
 	})
 }
+
+func TestOrderedSummaryBudgetPaginatesWithoutCuttingOrSkippingTurns(t *testing.T) {
+	storetest.EachWithCoordinator(t, func(t *testing.T, db store.Store, _ string) {
+		f := newFixtureWithStore(t, db)
+		row := store.Session{Ref: store.Ref{Machine: "gpu-1", Engine: "claude", NativeID: "ordered-page"}}
+		answer := strings.Repeat("内容", 90000) + "末段"
+		var events []store.Event
+		for _, prompt := range []string{"first", "second", "third"} {
+			for _, e := range []engine.Event{{Type: "user", Text: prompt}, {Type: "assistant", Text: "progress"}, {Type: "thinking", Text: "secret"}, {Type: "assistant", Text: answer}} {
+				e.TurnID = "turn_" + prompt
+				e.Time = time.Now().UTC()
+				events = append(events, store.Event{Offset: int64(len(events) + 1), Event: e})
+			}
+		}
+		ingest(t, f, row, events...)
+		before := int64(0)
+		for i, prompt := range []string{"third", "second", "first"} {
+			path := "/v1/sessions/" + row.Ref.String() + "/events?view=summary&ordered=true&include_replies=true"
+			if before != 0 {
+				path += "&before=" + strconv.FormatInt(before, 10)
+			}
+			response := f.request(t, http.MethodGet, path, readToken, "")
+			var page store.Transcript
+			if response.Code != 200 || json.Unmarshal(response.Body.Bytes(), &page) != nil || !page.Ordered || len(page.Turns) != 1 ||
+				(i < 2) != page.HasEarlier || len(page.Events) != 0 || strings.Contains(response.Body.String(), "secret") {
+				t.Fatalf("page %d: HTTP %d, turns=%d, hasEarlier=%t", i, response.Code, len(page.Turns), page.HasEarlier)
+			}
+			b := page.Turns[0].Blocks
+			if len(b) != 4 || b[0].Text != prompt || b[1].Text != "progress" || b[2].Steps == nil || b[3].Text != answer {
+				t.Fatalf("wrong blocks on page %d: %d", i, len(b))
+			}
+			before = page.Previous
+		}
+	})
+}

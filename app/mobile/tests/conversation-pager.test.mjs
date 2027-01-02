@@ -344,3 +344,12 @@ test('long press across event pages prefers earlier inputs in the same turn over
   assert.equal(paging.previousPageInput([same], 'current', 4), undefined)
   assert.equal(paging.previousPageInput([older], 'current', 15), undefined)
 })
+
+test('paging within half a screen of older history preloads it without moving the reader again', () => {
+  const { controls, listProps, calls, atBottomRef } = pagerFixture()
+  listProps.onScrollBeginDrag()
+  listProps.onScrollEndDrag(scrollEvent(750))
+  controls.onPage(-1)
+  assert.deepEqual(calls, [2000, 214, 'older'])
+  assert.equal(atBottomRef.current, false)
+})

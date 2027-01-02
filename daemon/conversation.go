@@ -568,12 +568,21 @@ func (s *Conversations) foldPage(ctx context.Context, c session.Conversation, t 
 	turnview.AttachForkActions(engineName, turns, t.Status == store.StatusInProgress)
 	switch view {
 	case session.ViewSummary:
-		// Keep room for prompts and row metadata in the first-page cache.
-		budget := 0
 		if p.IncludeReplies {
-			budget = conversationCachePageBytes / 2
+			t.Turns = turnview.ConversationPage(turns, engineName, true)
+			if len(t.Turns) < len(turns) {
+				items, _, err := s.db.ConversationTurn(ctx, c.ID, t.Turns[0].Key)
+				if err != nil {
+					return t, err
+				}
+				if len(items) == 0 {
+					return t, store.ErrHistoryCursor
+				}
+				t.Previous, t.HasEarlier = items[0].Cursor+ConversationCursorBase, true
+			}
+		} else {
+			t.Turns = turnview.SummarizePage(turns, p.Before == 0, 0)
 		}
-		t.Turns = turnview.SummarizePage(turns, p.Before == 0, budget)
 	case session.ViewTurn:
 		turn := turnview.Find(turns, p.TurnKey)
 		if turn == nil || t.HasEarlier {

@@ -106,6 +106,12 @@ func TranscriptTurnWindow(records []TranscriptRecord, before int64, tail int) (T
 	first := max(1, last-tail+1)
 	for _, r := range records {
 		if order := r.Event.TurnOrder; order >= first && order <= last {
+			if page.TurnCursors == nil {
+				page.TurnCursors = make(map[int]int64)
+			}
+			if _, ok := page.TurnCursors[order]; !ok {
+				page.TurnCursors[order] = r.Cursor
+			}
 			if first > 1 && len(page.Events) == 0 {
 				page.Previous, page.HasEarlier = r.Cursor, true
 			}

@@ -202,7 +202,7 @@ func TestCodexLiveStepsBetweenReplies(t *testing.T) {
 	events = append(events, engine.Event{Type: engine.TypeAssistant, Text: "完成"})
 	reload()
 	window.Frame()
-	if !window.HasText("完成") || window.HasText("正在思考") || window.HasText("已运行 2 条命令") {
+	if !window.HasText("完成") || window.HasText("正在思考") || !window.HasText("已运行 2 条命令") || !window.HasText("第一轮") || !window.HasText("第二轮") {
 		t.Fatal(window.Texts())
 	}
 }

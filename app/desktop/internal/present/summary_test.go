@@ -141,3 +141,28 @@ func TestClippedTailKeepsSteersWithoutDuplicates(t *testing.T) {
 		}
 	}
 }
+
+func TestOrderedSummaryKeepsHistoryAndNewerLiveTextAfterOpeningDetails(t *testing.T) {
+	row := turnview.TurnView{Key: "id:t", ID: "t", Finished: time.Unix(2, 0), Blocks: []*model.Block{
+		{Kind: model.BlockUser, Text: "question", MessageID: "u"}, {Kind: model.BlockAssistant, Text: "progress", MessageID: "a"},
+	}}
+	loaded := map[string]*model.Turn{row.Key: {ID: row.ID, Key: row.Key, Blocks: []*model.Block{{Kind: model.BlockTool}}}}
+	live := &model.Turn{ID: row.ID, Key: row.Key, Finished: row.Finished, Blocks: []*model.Block{row.Blocks[1]}}
+	d := &model.Detail{Turns: []*model.Turn{live}}
+	Summaries(d, []turnview.TurnView{row}, loaded)
+	if len(d.Turns[0].Blocks) != 2 || d.Turns[0].Blocks[0].Text != "question" {
+		t.Fatal("detail displaced the prompt")
+	}
+	live.Blocks = append(row.Blocks, &model.Block{Kind: model.BlockAssistant, Text: "new", Streaming: true})
+	d.Turns = []*model.Turn{live}
+	Summaries(d, []turnview.TurnView{row}, loaded)
+	if d.Turns[0] != live {
+		t.Fatal("detail displaced live text")
+	}
+	live.Blocks = live.Blocks[1:]
+	d.Turns = []*model.Turn{live}
+	Summaries(d, []turnview.TurnView{row}, loaded)
+	if b := d.Turns[0].Blocks; len(b) != 3 || b[0].Text != "question" || b[1].Text != "progress" || b[2].Text != "new" {
+		t.Fatal("clipped streaming window lost earlier messages")
+	}
+}

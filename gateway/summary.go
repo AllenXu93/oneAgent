@@ -56,14 +56,31 @@ func (g *Gateway) foldedHistory(w http.ResponseWriter, r *http.Request, p fleet.
 	}
 	page.Session, page.Status = row.Address, row.Status
 	turns := turnview.Build(engine.CanonicalizeWindow(page.Events), row.Model, row.Effort)
-	// Mobile requests full answers without downloading the tools behind them.
-	// Keep compact pages for other readers and bound extra reply text per page.
-	budget := 0
-	if boolParam(r.URL.Query().Get("include_replies")) {
-		budget = 512 << 10
+	ordered := boolParam(r.URL.Query().Get("ordered"))
+	page.Ordered = ordered
+	if ordered || boolParam(r.URL.Query().Get("include_replies")) {
+		page.Turns = turnview.ConversationPage(turns, p.Ref.Engine, !ordered)
+		if len(page.Turns) < len(turns) {
+			order := page.Turns[0].Order
+			cursor := page.TurnCursors[order]
+			if cursor == 0 || cursor == p.Before {
+				return statusError{http.StatusConflict, store.ErrHistoryCursor}
+			}
+			page.HasEarlier, page.Previous = true, cursor
+			kept := page.Events[:0]
+			for _, event := range page.Events {
+				if event.TurnOrder >= order {
+					kept = append(kept, event)
+				}
+			}
+			page.Events = kept
+		}
+	} else {
+		page.Turns = turnview.SummarizePage(turns, p.Before == 0, 0)
 	}
-	page.Turns = turnview.SummarizePage(turns, p.Before == 0, budget)
-	displayRows(p.Ref.Engine, page.Turns)
+	if !ordered {
+		displayRows(p.Ref.Engine, page.Turns)
+	}
 	page.ResultSummaries = g.historyResults(ctx, p.Ref, page.Events)
 	page.Events = nil
 	writeJSON(w, http.StatusOK, page)

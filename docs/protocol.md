@@ -15,9 +15,9 @@
 
 ### 本机桌面会话读取
 
-桌面调用本机 daemon 的 `POST /conversation/read` 时，`view=summary` 可选传 `include_replies=true`。首屏始终保留最新一条完整回复。开启该选项后，每页另有 512 KiB 用于按从新到旧的顺序保留整条最终回复，按正文和各内容片段的文本字节计量。工具日志仍按需读取。未传该选项时沿用紧凑摘要。
+桌面调用本机 daemon 的 `POST /conversation/read` 时，`view=summary` 可选传 `include_replies=true`。开启后，`turns[].blocks` 按原顺序返回完整输入、插话、回复、通知和执行分组。工具日志与思考内容只在请求 `view=turn` 时返回。每页最多 20 轮，从新到旧按序列化行大小合计 512 KiB 装页，超大单轮独占一页。下一次请求用最早返回轮次的 `previous_cursor` 继续上翻。省略该选项时沿用紧凑摘要。
 
-`reply_truncated=true` 表示回复只是预览。客户端可用同一会话的 `view=turn` 和 `turn_key` 补读全文。
+旧版摘要的 `reply_truncated=true` 表示回复只是预览。客户端可用同一会话的 `view=turn` 和 `turn_key` 补读全文。
 
 ## 1. 资源
 

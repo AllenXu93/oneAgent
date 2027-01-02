@@ -4,37 +4,42 @@ import { api } from '../src/lib/api.ts'
 import { detailBlocks } from '../src/lib/turnDetail.ts'
 import { legacyReply, messageText } from '../src/lib/promptDisplay.ts'
 import { buildTurns, turnParts } from '../src/lib/turns.ts'
-import { applyTranscript } from '../src/lib/transcript.ts'
+import { conversationEvents, mergeSummary, stepLabel } from '../../../shared/conversation-summary.ts'
 
 const event = (order, type, text) => ({ type, text, ts: '', turn_id: 't' + order, turn_order: order })
 const text = turn => turn.blocks.map(block => block.text)
 
-test('opening, paging back and streaming use complete events even above the folded page budget', async t => {
+test('opening, paging back and streaming use ordered summaries even above the folded page budget', async t => {
   const reply = '完整正文'.repeat(50000) + '最后一段'
   const image = { type: 'image', attachment_id: 'screenshot' }
-  const older = [event(1, 'user', 'question'), { ...event(1, 'assistant', reply),
-    parts: [{ type: 'text', text: reply }, image] }]
-  const latest = [event(2, 'user', 'next'), event(2, 'assistant', 'answer')]
+  const older = { key: 'id:t1', id: 't1', order: 1, blocks: [
+    { kind: 'user', text: 'question' }, { kind: 'assistant', text: reply, parts: [{ type: 'text', text: reply }, image] },
+  ] }
+  const latest = { key: 'id:t2', id: 't2', order: 2, blocks: [
+    { kind: 'user', text: 'next' }, { kind: 'assistant', text: 'answer' },
+  ] }
   const calls = []
   t.mock.method(globalThis, 'fetch', async url => {
     const { pathname, searchParams: q } = new URL(url)
     assert.ok(pathname.endsWith('/events'))
-    assert.equal(q.get('view'), null)
-    assert.equal(q.get('include_replies'), null)
-    assert.equal(q.get('window'), 'true')
+    assert.equal(q.get('view'), 'summary')
+    assert.equal(q.get('include_replies'), 'true')
+    assert.equal(q.get('ordered'), 'true')
+    assert.equal(q.get('tail'), '20')
     calls.push(q.get('before'))
     return new Response(JSON.stringify(q.has('before')
-      ? { events: older, next_cursor: 70 }
-      : { events: latest, next_cursor: 99, previous_cursor: 71 }))
+      ? { ordered: true, turns: [older], next_cursor: 70 }
+      : { ordered: true, turns: [latest], next_cursor: 99, previous_cursor: 71 }))
   })
   const ref = { machine: 'mac', engine: 'codex', native_id: 'history' }
-  const read = before => api.events('https://gateway.test', 'token', ref, 'default', 200, { before })
-  const page = await read()
-  const previous = await read(page.previous_cursor)
-  const live = applyTranscript(page, { events: [event(3, 'user', 'new')], next_cursor: 100 })
-  const turns = buildTurns([...previous.events, ...live.events], 'running')
+  const read = before => api.summary('https://gateway.test', 'token', ref, before, new AbortController().signal)
+  const page = await read(0)
+  const history = mergeSummary(mergeSummary(undefined, page), await read(page.previous_cursor), page.previous_cursor)
+  const live = [event(3, 'user', 'new')]
+  const turns = buildTurns(conversationEvents(history, live, 100, true), 'running')
   assert.deepEqual(calls, [null, '71'])
-  assert.equal(api.summary, undefined)
+  assert.equal(mergeSummary(history, structuredClone(page)).rows[0], history.rows[0])
+  assert.throws(() => mergeSummary(history, { turns: [{ reply_truncated: true }] }))
   assert.deepEqual(turns.map(turn => turn.id), ['t1', 't2', 't3'])
   const { final } = turnParts(turns[0])
   assert.equal(final.text, reply)
@@ -116,4 +121,79 @@ test('task prompts and quiet checks have the same metadata in history and the li
   ], 'completed')
   assert.deepEqual(turn.scheduled, scheduled)
   assert.deepEqual(text(turn), ['result'])
+})
+
+test('progress, two step groups, images and a steer keep their order after completion', () => {
+  const stats = { from: 1, to: 3, tools: 2, thinking: 0, kinds: { shell: 2 }, duration_ms: 1500 }
+  const row = { key: 'id:t1', id: 't1', order: 1, blocks: [
+    { kind: 'user', message_id: 'u1', text: 'question' },
+    { kind: 'steps', steps: stats },
+    { kind: 'assistant', message_id: 'a1', text: 'progress' },
+    { kind: 'user', message_id: 'u2', text: 'steer', parts: [{ type: 'image', attachment_id: 'shot' }] },
+    { kind: 'steps', steps: { ...stats, from: 5, to: 7, failed: 1 } },
+    { kind: 'assistant', message_id: 'a2', text: 'answer' },
+  ] }
+  const history = mergeSummary(undefined, { ordered: true, turns: [row], next_cursor: 6 })
+  const clipped = [{ ...event(1, 'assistant', 'answer'), message_id: 'a2' }]
+  for (const running of [true, false]) {
+    const [turn] = buildTurns(conversationEvents(history, clipped, 6, running), running ? 'running' : 'completed')
+    const { visible, hidden } = turnParts(turn)
+    assert.deepEqual([...visible].map(block => block.text), ['question', 'progress', 'steer', 'answer'])
+    assert.deepEqual(hidden.map(block => block.steps.from), [1, 5])
+    assert.equal(turn.blocks[3].parts[0].attachment_id, 'shot')
+    assert.equal(stepLabel(hidden[0].steps), '已运行 2 条命令 · 1.5 秒')
+    assert.match(stepLabel(hidden[1].steps), /1 次失败/)
+  }
+})
+
+test('a new one-turn page keeps adjacent history, but never bridges a gap', () => {
+  const page = order => ({
+    ordered: true, turns: [{ key: 'id:t' + order, id: 't' + order, order }],
+    next_cursor: order * 10, previous_cursor: (order - 1) * 10,
+  })
+  const first = mergeSummary(undefined, page(1))
+  const adjacent = mergeSummary(first, page(2))
+  assert.deepEqual(adjacent.rows.map(row => row.order), [1, 2])
+  assert.equal(adjacent.before, 0)
+  const gap = mergeSummary(adjacent, page(4))
+  assert.deepEqual(gap.rows.map(row => row.order), [4])
+  assert.equal(gap.before, 30)
+})
+
+test('a final reply and the following prompt may arrive together before the summary refresh', () => {
+  const history = mergeSummary(undefined, { ordered: true, next_cursor: 2, turns: [
+    { key: 'id:t1', id: 't1', order: 1, blocks: [
+      { kind: 'user', text: 'first', message_id: 'u1' }, { kind: 'assistant', text: 'progress', message_id: 'a1' },
+    ] },
+  ] })
+  const live = [
+    { ...event(1, 'assistant', 'progress'), message_id: 'a1' },
+    { ...event(1, 'assistant', 'final'), message_id: 'a2' },
+    { ...event(2, 'user', 'next'), message_id: 'u2' },
+  ]
+  assert.deepEqual(conversationEvents(history, live, 4, true).map(e => e.text), ['first', 'progress', 'final', 'next'])
+})
+
+test('summary preserves errors and watch links even without text fields', () => {
+  const watch = { session: 'target', status: 'completed' }
+  const history = mergeSummary(undefined, { ordered: true, next_cursor: 2, turns: [
+    { key: 'id:t1', id: 't1', order: 1, blocks: [{ kind: 'watch', watch }, { kind: 'error', error: 'failed' }] },
+  ] })
+  const [turn] = buildTurns(conversationEvents(history, [], 2, false), 'failed')
+  assert.equal(turn.blocks[0].watch, watch)
+  assert.equal(turn.blocks[1].text, 'failed')
+})
+
+test('starting the next turn leaves completed execution groups folded', () => {
+  const stats = { from: 1, to: 2, tools: 1, thinking: 0 }
+  const history = mergeSummary(undefined, { ordered: true, next_cursor: 3, turns: [
+    { key: 'id:t1', id: 't1', order: 1, blocks: [
+      { kind: 'user', text: 'first', message_id: 'u' }, { kind: 'steps', steps: stats },
+      { kind: 'assistant', text: 'done', message_id: 'a' },
+    ] },
+  ] })
+  const live = [event(1, 'tool', 'ok'), { ...event(1, 'assistant', 'done'), message_id: 'a' }, event(2, 'user', 'next')]
+  const shown = conversationEvents(history, live, 4, true)
+  assert.deepEqual(shown.map(e => e.type), ['user', 'steps', 'assistant', 'user'])
+  assert.equal(shown[1].steps, stats)
 })

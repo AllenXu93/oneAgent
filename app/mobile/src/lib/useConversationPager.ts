@@ -129,6 +129,7 @@ export function useConversationPager<Item extends { key: string }>({
     p.offset = offset
     setAtStart(offset <= 1)
     listRef.current?.scrollToOffset({ offset, animated: false })
+    if (direction < 0 && offset > 1 && offset < p.height / 2 && hasOlder && !olderError) void loadOlder()
   }
 
   function promptTop(key: string) {

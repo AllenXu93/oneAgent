@@ -20,6 +20,7 @@ import {
 import { inputKey } from '@/lib/conversationPaging'
 import type { TranscriptEvent } from '@/lib/api'
 import { useSingleFlight } from '@/lib/polling'
+import { stepLabel } from '../../../../shared/conversation-summary.ts'
 import { detailBlocks, type StoredTurn } from '@/lib/turnDetail'
 import { clock, statusLabel } from '@/lib/format'
 import type { DraftImage } from '@/lib/imageDrafts'
@@ -316,7 +317,8 @@ function StepRow({ block, turnID }: { block: TurnBlock; turnID?: string }) {
 // Trace is the turn's one fold. Its header is the status line, and opening it
 // shows the work under the header, before the answer; the bottom-left button
 // and the header change the same state, so a turn cannot be half open.
-function Trace({ turn, hidden, loadDetail }: {
+function Trace({ turn, hidden, loadDetail, running }: {
+  running: boolean
   turn: Turn; hidden: TurnBlock[]; loadDetail?: (key: string, signal: AbortSignal) => Promise<StoredTurn>
 }) {
   const { c } = useTheme()
@@ -325,32 +327,44 @@ function Trace({ turn, hidden, loadDetail }: {
   // be quiet for a long tool call.
   const [, setTick] = useState(0)
   useEffect(() => {
-    if (!turn.running) return
+    if (!running) return
     const timer = setInterval(() => setTick((value) => value + 1), 1000)
     return () => clearInterval(timer)
-  }, [turn.running])
+  }, [running])
 
-  const elapsed = elapsedLabel(turn.started, turn.finished, turn.running)
+  const elapsed = elapsedLabel(turn.started, turn.finished, running)
   const foldable = hidden.length > 0
-  // Only the expanded trace uses tool input/output. It cannot replace the
-  // prompts, attachments or reply rendered from the event stream.
-  const [detail, setDetail] = useState<{ events: TranscriptEvent[]; steps: TurnBlock[] }>()
-  const steps = detail && sameEvents(detail.events, turn.events) ? detail.steps : undefined
-  const canExpand = !turn.running && !!loadDetail && !steps && hidden.some(block => block.kind === 'tool')
-  const expand = useSingleFlight(turn.events, canExpand, async signal => {
+  const group = hidden[0]?.steps
+  const identity = group ?? turn.events
+  const [detail, setDetail] = useState<{ identity: typeof identity; steps: TurnBlock[] }>()
+  const [state, setState] = useState('')
+  const steps = detail?.identity === identity ? detail.steps : undefined
+  const legacy = !turn.running && hidden.some(block => block.tool?.callId)
+  const canExpand = !!loadDetail && !steps && (!!group || legacy)
+  const expand = useSingleFlight(identity, canExpand, async signal => {
     if (!loadDetail) return
+    setState('加载中…')
     try {
       const full = await loadDetail(turn.key, signal)
       if (signal.aborted) return
-      const blocks = detailBlocks(full)
-      const extra = turnParts({ ...turn, blocks }).hidden
-      if (extra.length) setDetail({ events: turn.events, steps: extra })
+      let blocks: TurnBlock[]
+      if (group) {
+        blocks = detailBlocks({ ...full, blocks: full.blocks.slice(group.from, group.to) })
+        if (blocks.length !== group.to - group.from || blocks.some(b => b.kind !== 'tool' && b.kind !== 'thinking')) {
+          throw new Error('步骤已变化')
+        }
+      } else {
+        // Old gateways serve individual calls. Enrich only this group's calls.
+        const calls = new Map(detailBlocks(full).filter(b => b.tool?.callId).map(b => [b.tool!.callId, b]))
+        blocks = hidden.map(b => (b.tool && calls.get(b.tool.callId)) || b)
+      }
+      setDetail({ identity, steps: blocks })
+      setState('')
     } catch {
-      // Offline or unavailable detail: the current page still has local steps.
+      if (!signal.aborted) setState('加载失败，点击重试')
     }
   })
-  const shown = steps ?? hidden
-  const running = turn.running
+  const shown = steps ?? (group ? [] : hidden)
   const latest = turn.blocks[turn.blocks.length - 1]
   const waiting = running && latest?.waitingForWriter ? latest.text : undefined
   const runningTool = useMemo(() => {
@@ -365,13 +379,14 @@ function Trace({ turn, hidden, loadDetail }: {
 
   const runningText = runningTool ? toolText(runningTool) : ''
   const duration = elapsed ? `用时 ${elapsed}` : ''
-  const status = waiting ?? (running ? ['正在执行…', duration].filter(Boolean).join(' · ') : duration || '运行步骤')
+  const status = group ? stepLabel(group) : waiting ?? (running ? ['正在执行…', duration].filter(Boolean).join(' · ') : duration || '运行步骤')
   return (
     <View style={styles.trace}>
       <Pressable
         onPress={foldable ? () => {
-          if (!open && canExpand) void expand()
-          setOpen(!open)
+          const retry = open && !!group && !steps
+          if ((!open || retry) && canExpand) void expand()
+          setOpen(retry || !open)
         } : undefined}
         style={({ pressed }) => [styles.traceHead, pressed && { backgroundColor: c.pressed }]}
         accessible={foldable}
@@ -403,7 +418,7 @@ function Trace({ turn, hidden, loadDetail }: {
       {open && foldable ? (
         <View style={[styles.traceBody, { borderColor: c.border }]}>
           <Text style={[styles.stepsLabel, { color: c.muted }]}>
-            {stepsLabel(shown)}
+            {shown.length ? stepsLabel(shown) : state || '暂无步骤详情'}
           </Text>
           <ScrollView style={styles.steps} nestedScrollEnabled>
             <View style={{ gap: 1 }}>
@@ -531,7 +546,7 @@ function TurnRowBase({ turn, result, loadDetail, promptRefs }: {
 }) {
   const parts = useMemo(() => turnParts(turn), [turn])
   const at = traceAt(turn, parts.hidden, parts.final)
-  const trace = <Trace key="trace" turn={turn} hidden={parts.hidden} loadDetail={loadDetail} />
+  const trace = <Trace key="trace" running={turn.running} turn={turn} hidden={[]} />
   const rows: ReactNode[] = []
   // Tool updates must not change the keys of the surrounding messages.
   const shownImages = new Set<string>()
@@ -544,8 +559,15 @@ function TurnRowBase({ turn, result, loadDetail, promptRefs }: {
   let userIndex = 0
   let assistantIndex = 0
   turn.blocks.forEach((block, index) => {
-    if (index === at) rows.push(trace)
-    if (!parts.visible.has(block)) return
+    if (!parts.hidden.length && index === at) rows.push(trace)
+    if (!parts.visible.has(block)) {
+      if (index && !block.steps && !turn.blocks[index - 1].steps && !parts.visible.has(turn.blocks[index - 1])) return
+      let end = index + 1
+      while (!block.steps && end < turn.blocks.length && !turn.blocks[end].steps && !parts.visible.has(turn.blocks[end])) end++
+      rows.push(<Trace key={'steps-' + index} turn={turn} running={turn.running && end === at}
+        hidden={turn.blocks.slice(index, end)} loadDetail={loadDetail} />)
+      return
+    }
     switch (block.kind) {
       case 'watch':
         rows.push(<WatchCard key={'watch-' + index} block={block} />)
@@ -578,7 +600,7 @@ function TurnRowBase({ turn, result, loadDetail, promptRefs }: {
         break
     }
   })
-  if (at >= turn.blocks.length) rows.push(trace)
+  if (!parts.hidden.length && at >= turn.blocks.length) rows.push(trace)
   if (turn.id && !parts.final) {
     rows.push(<TurnResultsEntry key="results" turnID={turn.id} result={result} shownImages={shownImages} />)
   }

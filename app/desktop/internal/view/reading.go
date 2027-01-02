@@ -335,7 +335,7 @@ func preserveOpen(old, next *model.Detail) {
 					key := block.Tool.CallID + "|" + block.Tool.Name + "|" + block.Tool.Summary
 					st.tools[key] = toolState{block.Open, block.Tool.Open}
 				}
-			case block.Kind == model.BlockThinking:
+			case block.Kind == model.BlockThinking || block.Steps != nil:
 				st.thinking = append(st.thinking, block.Open)
 			}
 		}
@@ -357,7 +357,7 @@ func preserveOpen(old, next *model.Detail) {
 			case block.Kind == model.BlockTool && block.Tool != nil:
 				state := st.tools[block.Tool.CallID+"|"+block.Tool.Name+"|"+block.Tool.Summary]
 				block.Open, block.Tool.Open = state.step, state.group
-			case block.Kind == model.BlockThinking:
+			case block.Kind == model.BlockThinking || block.Steps != nil:
 				if n < len(st.thinking) {
 					block.Open = st.thinking[n]
 				}

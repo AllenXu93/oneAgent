@@ -1,3 +1,4 @@
+import { summaryQuery, type SummaryPage } from '../../../../shared/conversation-summary.ts'
 import { decompress } from 'zstdify/decompress'
 import { sessionCodec, type Checkpoint } from '../../../../shared/session-wire.ts'
 
@@ -44,6 +45,9 @@ export interface Usage {
 }
 
 export interface TranscriptEvent {
+  turn_order?: number
+  parts?: import('../../../../shared/conversation-summary.ts').Message['parts']
+  user_display?: import('../../../../shared/conversation-summary.ts').Message['user_display']
   message_id?: string
   stream_id?: string
   ts: string
@@ -152,6 +156,19 @@ export const api = {
   },
   list(token: string, limit = 100): Promise<SessionList> {
     return request<SessionList>(token, `/v1/sessions?limit=${limit}`)
+  },
+
+  summary(token: string, key: string, before: number, signal: AbortSignal) {
+    return request<SummaryPage>(token, '/v1/sessions/' + encodeURIComponent(key) + '/events?' + summaryQuery(before), { signal })
+  },
+  turn(token: string, key: string, turn: string, signal: AbortSignal) {
+    return request<{ turn: { key: string; blocks: { kind: string; text?: string; tool?: {
+      name: string; summary?: string; output?: string; input?: unknown; command?: string
+    } }[] } }>(token, '/v1/sessions/' + encodeURIComponent(key) + '/events?view=turn&turn_key=' + encodeURIComponent(turn), { signal })
+  },
+  thumbnail(token: string, key: string, id: string, signal: AbortSignal) {
+    return request<{ mime: string; data: string }>(token, '/v1/sessions/' + encodeURIComponent(key) +
+      '/attachments/' + encodeURIComponent(id) + '?thumbnail=true', { signal })
   },
 
   events(token: string, ref: Ref, view: string, tail = 200): Promise<Transcript> {

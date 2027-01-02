@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/AllenXu93/oneAgent/engine"
+	"github.com/AllenXu93/oneAgent/pkg/turnview"
 	"github.com/AllenXu93/oneAgent/session"
 	"github.com/AllenXu93/oneAgent/store"
 )
@@ -24,6 +25,10 @@ var contract = []struct {
 	typ   any
 }{
 	// Both clients speak to the same gateway; the phone lists more of it.
+	{"../shared/conversation-summary.ts", "SummaryPage", store.Transcript{}},
+	{"../shared/conversation-summary.ts", "SummaryRow", turnview.TurnView{}},
+	{"../shared/conversation-summary.ts", "SummaryBlock", turnview.Block{}},
+	{"../shared/conversation-summary.ts", "StepGroup", turnview.StepGroup{}},
 	{"../app/web/src/lib/api.ts", "Ref", store.Ref{}},
 	{"../app/web/src/lib/api.ts", "Session", store.Session{}},
 	{"../app/web/src/lib/api.ts", "Usage", engine.TokenUsage{}},

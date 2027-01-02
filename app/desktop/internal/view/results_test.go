@@ -16,6 +16,7 @@ import (
 	"github.com/AllenXu93/oneAgent/engine"
 	"github.com/AllenXu93/oneAgent/pkg/turnresult"
 	"github.com/AllenXu93/oneAgent/pkg/turnreview"
+	"github.com/AllenXu93/oneAgent/pkg/turnview"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -522,6 +523,20 @@ func TestTurnResultJumpsToTheMatchingToolImage(t *testing.T) {
 	}
 	if !tt.HasText("源图片已缺失") || a.results.reveal != "" {
 		t.Fatal("the original image slot did not come into view")
+	}
+
+	// The same navigation works after the summary has replaced raw tools.
+	block.Open = false
+	row := turnview.ConversationPage([]*turnview.Turn{turn}, "codex", false)[0]
+	a.detail.Turns = []*turnview.Turn{turnview.SummaryTurn(row)}
+	a.conversationFeed = &conversationFeed{key: s.Key, loadedTurns: map[string]*turnview.Turn{turn.Key: turn}}
+	i, folded, group := a.findResultImage(testResultTurn, id)
+	if group == nil || group.Steps == nil {
+		t.Fatal("missing cached image group")
+	}
+	a.goToResultImage(i, folded, group, id)
+	if !group.Open || !block.Open {
+		t.Fatal("cached output not revealed")
 	}
 }
 

@@ -649,20 +649,9 @@ func TestFinishedTurnFoldsItsSteps(t *testing.T) {
 		{Kind: model.BlockAssistant, Text: "draft"},
 		{Kind: model.BlockAssistant, Text: "final"},
 	}}
-	hidden := intermediateBlocks(turn, true)
-	if got := len(hidden); got != 3 {
-		t.Fatalf("intermediate blocks = %d, want 3 (thinking, the tool and the draft reply)", got)
-	}
-	if hidden[len(hidden)-1].Text != "draft" {
-		t.Fatalf("the intermediate reply should fold, got %q", hidden[len(hidden)-1].Text)
-	}
-	for _, b := range hidden {
-		if b.Text == "final" {
-			t.Fatal("the final reply must stay visible, not fold")
-		}
-	}
-	if got := len(intermediateBlocks(turn, false)); got != 2 {
-		t.Fatalf("running intermediate blocks = %d, want 2 (thinking and the tool)", got)
+	hidden := intermediateBlocks(turn)
+	if len(hidden) != 2 || hidden[0].Kind != model.BlockThinking || hidden[1].Kind != model.BlockTool {
+		t.Fatalf("expected only thinking and tools to fold: %+v", hidden)
 	}
 	if got := len(conversationBlocks(turn)); got != 3 {
 		t.Fatalf("messages = %d, want the prompt and both assistant texts", got)
@@ -784,12 +773,12 @@ func TestSteeredTurnKeepsItsMessageOrder(t *testing.T) {
 	if !slices.Equal(got, want) {
 		t.Fatalf("messages = %q, want %q", got, want)
 	}
-	hidden := intermediateBlocks(turn, true)
-	if len(hidden) != 4 {
-		t.Fatalf("folded blocks = %d, want 4 (thinking, the two intermediate replies and the tool)", len(hidden))
+	hidden := intermediateBlocks(turn)
+	if len(hidden) != 2 {
+		t.Fatalf("folded blocks = %d, want 2 (thinking and the tool)", len(hidden))
 	}
 	for _, b := range hidden {
-		if b.Text == "reply to B and C" {
+		if b.Kind == model.BlockAssistant {
 			t.Fatal("the final reply must stay visible, not fold")
 		}
 	}
@@ -808,7 +797,7 @@ func TestCompactionKeepsItsOwnConversationLine(t *testing.T) {
 	if msgs := conversationBlocks(turn); len(msgs) != 1 || msgs[0] != compact {
 		t.Fatalf("compaction missing from the conversation: %+v", msgs)
 	}
-	if hidden := intermediateBlocks(turn, true); len(hidden) != 0 {
+	if hidden := intermediateBlocks(turn); len(hidden) != 0 {
 		t.Fatalf("compaction folded into the steps: %+v", hidden)
 	}
 	if !compactOnly(turn) {

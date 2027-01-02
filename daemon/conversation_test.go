@@ -1030,3 +1030,36 @@ func TestClaudeNativeAndManagedSteers(t *testing.T) {
 		}
 	}
 }
+
+func TestPublishedOrderedSummaryPagesWholeOversizedTurns(t *testing.T) {
+	machine := newMachine(t, nil, "test")
+	service := newConversations(machine.d.sessions, machine.d.db)
+	ctx := t.Context()
+	ref := store.Ref{Engine: "codex", NativeID: "oversized-turns"}
+	id := "codex:" + ref.NativeID
+	reply := strings.Repeat("文", 180000) + "尾"
+	now := time.Now().UTC()
+	var events []local.ConversationEvent
+	for _, key := range []string{"first", "middle", "last"} {
+		events = append(events,
+			local.ConversationEvent{Sources: []string{key + "-u"}, Event: engine.Event{Type: engine.TypeUser, TurnID: key, Text: key, Time: now}},
+			local.ConversationEvent{Sources: []string{key + "-a"}, Event: engine.Event{Type: engine.TypeAssistant, TurnID: key, Text: reply, Time: now.Add(time.Second)}},
+		)
+		now = now.Add(2 * time.Second)
+	}
+	if _, err := machine.d.db.PublishConversation(ctx, id, ref, local.CollectedPosition{}, events); err != nil {
+		t.Fatal(err)
+	}
+	query := ConversationRead{ID: id, View: session.ViewSummary, Published: true, IncludeReplies: true}
+	for _, key := range []string{"last", "middle", "first"} {
+		page, err := service.Read(ctx, query)
+		if err != nil || len(page.Turns) != 1 || page.HasEarlier != (key != "first") {
+			t.Fatalf("page for %s: %d turns, earlier %t, %v", key, len(page.Turns), page.HasEarlier, err)
+		}
+		row := page.Turns[0]
+		if row.ID != key || len(row.Blocks) != 2 || row.Blocks[0].Text != key || row.Blocks[1].Text != reply || row.ReplyTruncated {
+			t.Fatalf("expected complete %s, got %s with %d blocks", key, row.ID, len(row.Blocks))
+		}
+		query.Before = page.Previous
+	}
+}

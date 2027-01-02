@@ -143,22 +143,15 @@ func TestHandoffOverviewRendersSessionTurns(t *testing.T) {
 	view := ui.NewTester(app.View, 1400, 900)
 	view.Frame()
 	lastY := float32(-1)
-	for _, label := range []string{"Codex · mac", "看一下实现", "实现结果", "Antigravity · cloud", "复核实现", "复核结果"} {
+	for _, label := range []string{"Codex · mac", "看一下实现", "实现结果", "Antigravity · cloud", "复核实现", "中间调试输出", "复核结果"} {
 		el, ok := view.Find(label)
 		if !ok || el.Y <= lastY {
 			t.Fatalf("expected %q in transcript order, after y=%v (found=%v, y=%v)", label, lastY, ok, el.Y)
 		}
 		lastY = el.Y
 	}
-	if view.HasText("**已验证**") || view.HasText("额外的交接元数据") || view.HasText("中间调试输出") {
-		t.Fatal("overview exposed unformatted Markdown, handoff metadata or a folded step")
-	}
-	if err := view.Click("运行步骤"); err != nil {
-		t.Fatal(err)
-	}
-	view.Frame()
-	if !view.HasText("中间调试输出") {
-		t.Fatal("the overview must use the conversation's expandable trace")
+	if view.HasText("**已验证**") || view.HasText("额外的交接元数据") {
+		t.Fatal("overview exposed unformatted Markdown or handoff metadata")
 	}
 }
 
