@@ -2,7 +2,6 @@ package view
 
 import (
 	"encoding/json"
-	"image/color"
 	"image/png"
 	"math"
 	"os"
@@ -78,7 +77,6 @@ type triggerGeom struct {
 	TextY      float32 `json:"text_y"`
 	TextW      float32 `json:"text_w"`
 	TextH      float32 `json:"text_h"`
-	InnerH     float32 `json:"inner_h"`
 	ChipX      float32 `json:"chip_x"`
 	ChipY      float32 `json:"chip_y"`
 	ChipW      float32 `json:"chip_w"`
@@ -86,11 +84,8 @@ type triggerGeom struct {
 	WithinPane bool    `json:"within_pane"`
 }
 
-// measureTrigger locates a trigger by its exact semantic label and measures
-// both the 30pt interior fill and the 32pt outer hit box (30pt interior +
-// 1pt top/bottom border). mygo's Find returns the label's ink box (12.37pt
-// tall at 10.5pt type, 15.31pt at 13pt type), so the chip border gives the
-// true control height.
+// Borderless controls share the composer's background. Measure the actual
+// button containing the text, including padding on both sides of the label.
 func measureTrigger(t *testing.T, w *ui.Tester, label string, paneLeft float32) triggerGeom {
 	t.Helper()
 	w.Frame()
@@ -99,64 +94,20 @@ func measureTrigger(t *testing.T, w *ui.Tester, label string, paneLeft float32) 
 	if !ok {
 		return g
 	}
-	img := w.Image()
-	b := img.Bounds()
-	clamp := func(v, lo, hi int) int {
-		if v < lo {
-			return lo
-		}
-		if v > hi {
-			return hi
-		}
-		return v
-	}
-	dist := func(a, c color.RGBA) int {
-		d := func(x, y uint8) int { return int(math.Abs(float64(x) - float64(y))) }
-		return max(d(a.R, c.R), d(a.G, c.G), d(a.B, c.B))
-	}
-	// Sample just inside the label's left ink edge, clear of the engine icon,
-	// chevron, and the composer's outer drop shadow.
-	x := clamp(int(r.X)+1, 0, b.Dx()-1)
-	yAbove := clamp(int(r.Y)-1, 0, b.Dy()-1)
-	yBelow := clamp(int(r.Y+r.H)+1, 0, b.Dy()-1)
-	bgAbove := img.RGBAAt(x, yAbove)
-	bgBelow := img.RGBAAt(x, yBelow)
-
-	top := yAbove
-	for top > 0 && dist(img.RGBAAt(x, top-1), bgAbove) < 18 {
-		top--
-	}
-	bot := yBelow
-	for bot < b.Dy()-1 && dist(img.RGBAAt(x, bot+1), bgBelow) < 18 {
-		bot++
-	}
-	if bot > top {
-		// top..bot is the interior fill between the 1pt border rows; the
-		// outer border-box (and click hit area) adds 1pt on each side.
-		g.InnerH = float32(bot - top + 1)
-		g.ChipY = float32(top - 1)
-		g.ChipH = g.InnerH + 2
-	}
-
-	// Horizontal extent along the label's vertical center.
-	midY := clamp(int(r.Y+r.H/2), 0, b.Dy()-1)
-	bgLeft := img.RGBAAt(clamp(int(r.X)-1, 0, b.Dx()-1), midY)
-	left := clamp(int(r.X)-1, 0, b.Dx()-1)
-	for left > 0 && dist(img.RGBAAt(left-1, midY), bgLeft) < 18 {
-		left--
-	}
-	bgRight := img.RGBAAt(clamp(int(r.X+r.W)+1, 0, b.Dx()-1), midY)
-	right := clamp(int(r.X+r.W)+1, 0, b.Dx()-1)
-	for right < b.Dx()-1 && dist(img.RGBAAt(right+1, midY), bgRight) < 18 {
-		right++
-	}
-	if right > left && right-left < 400 {
-		g.ChipX = float32(left)
-		g.ChipW = float32(right - left + 1)
-	}
 	winW, winH := wSize(w)
-	g.WithinPane = r.X >= paneLeft && r.X+r.W <= float32(winW) &&
-		r.Y >= 0 && r.Y+r.H <= float32(winH) && g.ChipW >= 12
+	for _, control := range w.AccessAll() {
+		if control.Role != ui.RoleButton || !(control.Name == label || strings.HasSuffix(control.Name, " · "+label)) {
+			continue
+		}
+		b := control.Bounds
+		if r.X+r.W/2 < b.X || r.X+r.W/2 > b.X+b.W || r.Y+r.H/2 < b.Y || r.Y+r.H/2 > b.Y+b.H {
+			continue
+		}
+		g.ChipX, g.ChipY, g.ChipW, g.ChipH = b.X, b.Y, b.W, b.H
+		g.WithinPane = b.X >= paneLeft && b.X+b.W <= float32(winW) && b.Y >= 0 && b.Y+b.H <= float32(winH) && b.W >= 12
+		return g
+	}
+	g.Found = false
 	return g
 }
 
@@ -165,19 +116,17 @@ func wSize(w *ui.Tester) (int, int) {
 	return img.Bounds().Dx(), img.Bounds().Dy()
 }
 
-// assertTrigger32 checks the target trigger geometry: a 30pt inner box inside
-// a 32pt outer border-box hit area, and 13pt label type (15.31pt ink box in
-// mygo/ui, vs 12.37pt at 10.5pt).
+// Verify a 32pt hit area and the 13pt label's ink bounds.
 func assertTrigger32(t *testing.T, g triggerGeom) {
 	t.Helper()
 	if !g.Found {
 		t.Fatalf("trigger %q not rendered", g.Label)
 	}
-	if g.InnerH < 28.5 || g.InnerH > 30.5 {
-		t.Errorf("trigger %q inner fill height = %.2f, want 30 (baseline was ~17–18)", g.Label, g.InnerH)
+	if !g.WithinPane || g.TextY < g.ChipY || g.TextY+g.TextH > g.ChipY+g.ChipH {
+		t.Errorf("trigger or label outside its bounds: %+v", g)
 	}
 	if g.ChipH < 31.0 || g.ChipH > 33.0 {
-		t.Errorf("trigger %q outer border-box height = %.2f, want 32 (baseline was ~20)", g.Label, g.ChipH)
+		t.Errorf("trigger %q hit area height = %.2f, want 32 (baseline was ~20)", g.Label, g.ChipH)
 	}
 	if g.TextH < 14.2 || g.TextH > 16.5 {
 		t.Errorf("trigger %q label ink height = %.2f, want ~15.31 for 13pt type (10.5pt gives 12.37)", g.Label, g.TextH)
