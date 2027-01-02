@@ -35,14 +35,14 @@ func TestSessionTraceGrouping(t *testing.T) {
 		engine.Event{Type: engine.TypeToolResult, TurnID: "b", CallID: "test", Output: "failed", IsError: true},
 		engine.Event{Type: engine.TypeUsage, TurnID: "b", UsageID: "1", Usage: events[6].Usage},
 	)
-	d := buildTrace(events)
+	d := buildTrace("codex", events)
 	if d.turns != 2 || d.calls != 2 || d.cost.Input != 4020 || d.last.Sub(d.first) != 10*time.Second {
 		t.Fatalf("wrong trace statistics: %d %d %+v", d.turns, d.calls, d.cost)
 	}
 	if d.rows[4].preview != "go test ./..." || d.rows[4].duration != "1s" || d.rows[5].tool != "Shell" || d.rows[10].lane != traceModel || !d.rows[11].failed || d.rows[11].tool != "" {
 		t.Fatal("tool pair, error or legacy reply mismatch")
 	}
-	if traceEvent(engine.Event{Type: engine.TypeUser, Imported: true}).role != "上下文" || traceEvent(engine.Event{Type: engine.TypeUser, Kind: engine.UserSteer}).role != "插话" {
+	if traceEvent("codex", engine.Event{Type: engine.TypeUser, Imported: true}).role != "上下文" || traceEvent("codex", engine.Event{Type: engine.TypeUser, Kind: engine.UserSteer}).role != "插话" {
 		t.Fatal("lost context or steer")
 	}
 	if !utf8.ValidString(tracePrefix("测试", 4)) {
@@ -132,5 +132,22 @@ func TestSessionTracePagesAndRevocation(t *testing.T) {
 	a.openSession(f.rows[1].Key)
 	if a.tracePane != nil {
 		t.Fatal("old trace leaked across sessions")
+	}
+}
+
+func TestSessionTraceDecodesQuestionReplies(t *testing.T) {
+	const raw = `<send_user_message_question_reply>
+[{"questionItemId":"[\"request_user_input_async\",\"call_example\",0]","question":"推荐用哪种方式？","answer":"先比较两种方案"}]
+</send_user_message_question_reply>`
+	for _, event := range []engine.Event{
+		{Type: engine.TypeUser, Text: raw},
+		{Type: engine.TypeUser, Parts: []engine.MessagePart{{Type: "text", Text: raw}}},
+		{Type: engine.TypeUser, UserDisplay: &engine.PromptDisplay{Text: raw}},
+	} {
+		tr := sessionTrace{traceData: buildTrace("codex", []engine.Event{event}), query: "call_example"}
+		tr.filter()
+		if tr.rows[0].body != "> 推荐用哪种方式？\n\n先比较两种方案" || len(tr.matches) > 0 {
+			t.Fatal("raw reply leaked into trace")
+		}
 	}
 }

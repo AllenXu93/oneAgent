@@ -103,7 +103,7 @@ func (a *App) loadTrace(tr *sessionTrace, before int64) {
 			if len(tail) > 0 {
 				events = slices.Concat(events, tail)
 			}
-			data = buildTrace(events)
+			data = buildTrace(tr.session.Engine, events)
 		}
 		if err == nil {
 			err = ctx.Err()
@@ -145,7 +145,7 @@ func (a *App) loadTrace(tr *sessionTrace, before int64) {
 	})
 }
 
-func buildTrace(events []engine.Event) traceData {
+func buildTrace(driver string, events []engine.Event) traceData {
 	data := traceData{events: events, cost: turnview.Sum(events, ""), rows: make([]traceRow, len(events))}
 	numbers := map[string]int{}
 	type callKey struct{ turn, call string }
@@ -156,7 +156,7 @@ func buildTrace(events []engine.Event) traceData {
 			data.turns++
 			numbers[key] = cmp.Or(e.TurnOrder, data.turns)
 		}
-		r := traceEvent(e)
+		r := traceEvent(driver, e)
 		r.turn = numbers[key]
 		if !e.Time.IsZero() {
 			if data.first.IsZero() || e.Time.Before(data.first) {
@@ -198,19 +198,23 @@ func buildTrace(events []engine.Event) traceData {
 	return data
 }
 
-func traceEvent(e engine.Event) traceRow {
+func traceEvent(driver string, e engine.Event) traceRow {
 	r := traceRow{body: cmp.Or(e.Text, e.Summary), failed: e.IsError}
 	switch engine.NormalizeType(e.Type) {
 	case engine.TypeUser:
 		r.role = "用户"
-		r.body = engine.StripTaskContext(e.Text)
-		parts := e.Parts
+		text, parts := e.Text, e.Parts
+		var files []string
 		if d := e.UserDisplay; d != nil {
-			r.body = d.Text
-			parts = d.Parts
-			if len(d.Files) > 0 {
-				r.body += "\n" + strings.Join(d.Files, "\n")
-			}
+			text, parts, files = d.Text, d.Parts, d.Files
+		}
+		body, images, files, parts := engine.DecodePrompt(driver, engine.StripTaskContext(text), parts, files)
+		r.body = body
+		if len(files) > 0 {
+			r.body += "\n" + strings.Join(files, "\n")
+		}
+		if len(parts) == 0 {
+			r.body += strings.Repeat("\n[图片]", len(images))
 		}
 		for _, p := range parts {
 			if p.Type == "image" {
