@@ -296,7 +296,7 @@ func claudeArgs(req Request) []string {
 		if req.bypassPermissions() {
 			mode = "bypassPermissions"
 		}
-		if !req.NativePermissions || req.Resume == "" || req.Fork || req.NoTools || req.bypassPermissions() {
+		if !req.useNativePermissions() {
 			args = append(args, "--permission-mode", mode)
 		}
 		args = append(args, "--disallowedTools", "AskUserQuestion")

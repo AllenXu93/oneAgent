@@ -561,7 +561,7 @@ func startCodex(ctx context.Context, req Request, sink Sink, probeArgs []string,
 		},
 	}
 	var interactive func(rpcIncoming, func(any) error) bool
-	if (req.Interactive || nativeCodexPolicy(req)) && !compact && !req.NoTools {
+	if (req.Interactive || req.useNativePermissions()) && !compact && !req.NoTools {
 		if req.Interactive {
 			args = slices.Concat([]string{"--enable", "default_mode_request_user_input"}, args)
 		}
@@ -687,14 +687,8 @@ func (t *codexTurn) result(req Request, procErr error) Result {
 	return result
 }
 
-// A native resume and a subsequent turn of a oneAgent-created session
-// both have Resume set. Only the former delegates policy to Codex.
-func nativeCodexPolicy(req Request) bool {
-	return req.NativePermissions && req.Resume != "" && !req.Fork && !req.Interactive && !req.NoTools && !req.UnsafeBypass
-}
-
 func codexThreadParams(req Request, compact bool) map[string]any {
-	if nativeCodexPolicy(req) {
+	if req.useNativePermissions() {
 		return map[string]any{"cwd": req.CWD}
 	}
 	params := map[string]any{"cwd": req.CWD, "approvalPolicy": "never", "sandbox": "workspace-write"}
@@ -715,7 +709,7 @@ func codexThreadParams(req Request, compact bool) map[string]any {
 func (t *codexTurn) begin(ctx context.Context, rpc *rpcConn, req Request, noToolsModels map[string]bool) error {
 	ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()
-	if err := initializeCodex(ctx, rpc, (req.Interactive || nativeCodexPolicy(req) || req.PromptSuggestions) && !t.compact && !req.NoTools); err != nil {
+	if err := initializeCodex(ctx, rpc, (req.Interactive || req.useNativePermissions() || req.PromptSuggestions) && !t.compact && !req.NoTools); err != nil {
 		return err
 	}
 	params := codexThreadParams(req, t.compact)
@@ -820,7 +814,7 @@ func (t *codexTurn) begin(ctx context.Context, rpc *rpcConn, req Request, noTool
 	turnParams := map[string]any{"threadId": thread, "input": codexInput(req.Prompt, req.Images), "cwd": req.CWD, "clientUserMessageId": messageID()}
 	// Expanding workspace roots replaces the entire native sandbox. For
 	// adopted sessions leave the existing roots and permission profile intact.
-	if !nativeCodexPolicy(req) && !req.bypassPermissions() && !t.compact && !req.NoTools && len(req.AdditionalDirs) > 0 {
+	if !req.useNativePermissions() && !req.bypassPermissions() && !t.compact && !req.NoTools && len(req.AdditionalDirs) > 0 {
 		writableRoots := make([]string, 0, len(req.AdditionalDirs)+1)
 		seen := map[string]bool{}
 		addRoot := func(p string) {

@@ -225,3 +225,50 @@ echo '{"id":4294967296,"result":{"stopReason":"end_turn"}}'
 		})
 	}
 }
+
+func TestAdoptedACPPermission(t *testing.T) {
+	for _, d := range []Driver{agyDriver{}, grokDriver{}} {
+		t.Run(d.ID(), func(t *testing.T) {
+			bin := script(t, `
+case "$*" in *--always-approve*|*--dangerously-skip-permissions*) exit 3;; esac
+read -r init
+echo '{"id":1,"result":{"protocolVersion":1,"agentInfo":{"version":"1.6.7"},"agentCapabilities":{"loadSession":true}}}'
+read -r load
+case "$load" in *session/load*|*session/resume*) ;; *) exit 4;; esac
+echo '{"id":2,"result":{"sessionId":"owned","configOptions":[{"id":"mode","currentValue":"default"}]}}'
+read -r prompt
+case "$prompt" in *session/prompt*) ;; *) exit 5;; esac
+echo '{"id":"write","method":"session/request_permission","params":{"sessionId":"owned","toolCall":{"kind":"edit","title":"write_file","locations":[{"path":"/repo/article.md"}]},"options":[{"optionId":"persist","kind":"allow_always"},{"optionId":"once","kind":"allow_once"},{"optionId":"reject","kind":"reject_once"}]}}'
+read -r answer
+case "$answer" in *'"id":"write"'*'"optionId":"once"'*) ;; *) exit 6;; esac
+echo '{"id":4294967296,"result":{"stopReason":"end_turn"}}'
+`)
+			ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
+			defer cancel()
+			events := make(chan Event, 2)
+			turn, err := d.Start(ctx, Request{CWD: t.TempDir(), Bin: bin, Resume: "owned", NativePermissions: true, Prompt: "write"}, Sink{NativeID: func(string) {}, Event: func(e Event) {
+				if e.Kind == ActionRequested || strings.Contains(e.Text, "unhandled request") {
+					events <- e
+				}
+			}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			select {
+			case e := <-events:
+				var action Action
+				if e.Kind != ActionRequested || json.Unmarshal(e.Input, &action) != nil || action.Kind != "files" || action.Command != "/repo/article.md" || strings.Join(action.Decisions, ",") != "accept,decline" || turn.ReplyAction == nil {
+					t.Fatalf("no one-time file approval: %s %s", e.Kind, e.Text)
+				}
+				if err := turn.ReplyAction(e.CallID, ActionReply{Decision: "accept"}); err != nil {
+					t.Fatal(err)
+				}
+			case <-ctx.Done():
+				t.Fatal(ctx.Err())
+			}
+			if result := <-turn.Done; result.Err != nil {
+				t.Fatal(result.Err)
+			}
+		})
+	}
+}

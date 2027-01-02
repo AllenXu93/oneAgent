@@ -50,7 +50,9 @@ func startGrokACP(ctx context.Context, req Request, sink Sink) (*Turn, error) {
 		}
 		t.id = string(id)
 	}
-	interactive := req.Interactive && !req.NoTools
+	// Native ACP may ask for permission even without an explicit
+	// interactive override. Forward the request without changing the mode.
+	interactive := (req.Interactive || req.useNativePermissions()) && !req.NoTools
 	args := []string{"--sandbox", "workspace", "agent", "--no-leader"}
 	if req.bypassPermissions() {
 		args = append(args, "--always-approve")
