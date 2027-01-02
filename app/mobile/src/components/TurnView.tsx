@@ -11,6 +11,7 @@ import {
   Lightbulb,
   ListChecks,
   MessageSquare,
+  Monitor,
   Pencil,
   Search,
   Terminal,
@@ -65,12 +66,13 @@ function pretty(value: unknown): string {
 
 // stepFace is a log row's mark, its word and the line it shows, matching the
 // desktop's activity log. A failed step says so; a pending one is still running.
-function stepFace(block: TurnBlock, c: Palette): { mark: ReactNode; label: string; text: string; color: string } {
+function stepFace(block: TurnBlock, c: Palette, interaction?: string): { mark: ReactNode; label: string; text: string; color: string } {
+  if (block.computerComplete) return { mark: <Monitor size={12} color={c.muted} />, label: '已完成', text: block.text ?? '', color: c.muted }
   if (block.kind === 'tool') {
     const tool = block.tool
     if (!tool) return { mark: <Circle size={11} color={c.muted} strokeWidth={2} />, label: '工具', text: '', color: c.muted }
     const face = toolFace(tool, c)
-    if (tool.status === 'pending') return { ...face, label: '运行中…', color: c.running }
+    if (tool.status === 'pending') return { ...face, label: interaction ?? '运行中…', color: interaction ? c.warning : c.running }
     if (tool.status === 'failed') return { ...face, label: '失败', color: c.danger }
     return face
   }
@@ -102,6 +104,8 @@ function toolFace(tool: TurnTool, c: Palette): { mark: ReactNode; label: string;
   const text = toolText(tool)
   const icon = { size: 12, color: c.muted, strokeWidth: 1.7 as const }
   switch (tool.kind) {
+    case 'computer':
+      return { mark: <Monitor {...icon} />, label: '电脑操作', text, color: c.muted }
     case 'shell':
       return { mark: <Terminal {...icon} />, label: '已运行', text, color: c.muted }
     case 'read':
@@ -249,10 +253,10 @@ function ToolDetails({ tool }: { tool: TurnTool }) {
 
 // StepRow is one line of the activity log: what ran, and the command or path it
 // ran on. Tapping the line shows its details under it.
-function StepRow({ block, turnID }: { block: TurnBlock; turnID?: string }) {
+function StepRow({ block, turnID, interaction }: { block: TurnBlock; turnID?: string; interaction?: string }) {
   const { c } = useTheme()
   const [open, setOpen] = useState(false)
-  const face = stepFace(block, c)
+  const face = stepFace(block, c, interaction)
   const expandable =
     (block.kind === 'tool' &&
       (!!block.tool?.command ||
@@ -317,7 +321,8 @@ function StepRow({ block, turnID }: { block: TurnBlock; turnID?: string }) {
 // Trace is the turn's one fold. Its header is the status line, and opening it
 // shows the work under the header, before the answer; the bottom-left button
 // and the header change the same state, so a turn cannot be half open.
-function Trace({ turn, hidden, loadDetail, running }: {
+function Trace({ turn, hidden, loadDetail, running, interaction }: {
+  interaction?: string
   running: boolean
   turn: Turn; hidden: TurnBlock[]; loadDetail?: (key: string, signal: AbortSignal) => Promise<StoredTurn>
 }) {
@@ -350,7 +355,7 @@ function Trace({ turn, hidden, loadDetail, running }: {
       let blocks: TurnBlock[]
       if (group) {
         blocks = detailBlocks({ ...full, blocks: full.blocks.slice(group.from, group.to) })
-        if (blocks.length !== group.to - group.from || blocks.some(b => b.kind !== 'tool' && b.kind !== 'thinking')) {
+        if (blocks.length !== group.to - group.from || blocks.some(b => b.kind !== 'tool' && b.kind !== 'thinking' && !b.computerComplete)) {
           throw new Error('步骤已变化')
         }
       } else {
@@ -366,7 +371,7 @@ function Trace({ turn, hidden, loadDetail, running }: {
   })
   const shown = steps ?? (group ? [] : hidden)
   const latest = turn.blocks[turn.blocks.length - 1]
-  const waiting = running && latest?.waitingForWriter ? latest.text : undefined
+  const waiting = interaction ?? (running && latest?.waitingForWriter ? latest.text : undefined)
   const runningTool = useMemo(() => {
     for (let i = turn.blocks.length - 1; i >= 0; i--) {
       const block = turn.blocks[i]
@@ -379,7 +384,7 @@ function Trace({ turn, hidden, loadDetail, running }: {
 
   const runningText = runningTool ? toolText(runningTool) : ''
   const duration = elapsed ? `用时 ${elapsed}` : ''
-  const status = group ? stepLabel(group) : waiting ?? (running ? ['正在执行…', duration].filter(Boolean).join(' · ') : duration || '运行步骤')
+  const status = group ? stepLabel(group, interaction) : waiting ?? (running ? ['正在执行…', duration].filter(Boolean).join(' · ') : duration || '运行步骤')
   return (
     <View style={styles.trace}>
       <Pressable
@@ -400,7 +405,7 @@ function Trace({ turn, hidden, loadDetail, running }: {
           <Text style={[styles.traceText, { color: waiting ? c.warning : running ? c.running : c.muted }]}>
             {status}
           </Text>
-          {running && runningText ? (
+          {running && !waiting && runningText ? (
             <Text style={[styles.traceText, { color: c.muted }]} numberOfLines={1}>
               {oneLine(runningText, 50)}
             </Text>
@@ -423,7 +428,7 @@ function Trace({ turn, hidden, loadDetail, running }: {
           <ScrollView style={styles.steps} nestedScrollEnabled>
             <View style={{ gap: 1 }}>
               {shown.map((block, index) => (
-                <StepRow key={block.tool?.callId || `${block.kind}-${index}`} block={block} turnID={turn.id} />
+                <StepRow key={block.tool?.callId || `${block.kind}-${index}`} block={block} turnID={turn.id} interaction={interaction} />
               ))}
             </View>
           </ScrollView>
@@ -538,7 +543,8 @@ function ScheduledTask({ task }: { task: NonNullable<Turn['scheduled']> }) {
   )
 }
 
-function TurnRowBase({ turn, result, loadDetail, promptRefs }: {
+function TurnRowBase({ turn, result, loadDetail, promptRefs, interaction }: {
+  interaction?: string
   promptRefs?: PromptRefs
   turn: Turn
   result?: TurnResult
@@ -546,7 +552,7 @@ function TurnRowBase({ turn, result, loadDetail, promptRefs }: {
 }) {
   const parts = useMemo(() => turnParts(turn), [turn])
   const at = traceAt(turn, parts.hidden, parts.final)
-  const trace = <Trace key="trace" running={turn.running} turn={turn} hidden={[]} />
+  const trace = <Trace key="trace" interaction={interaction} running={turn.running} turn={turn} hidden={[]} />
   const rows: ReactNode[] = []
   // Tool updates must not change the keys of the surrounding messages.
   const shownImages = new Set<string>()
@@ -564,7 +570,7 @@ function TurnRowBase({ turn, result, loadDetail, promptRefs }: {
       if (index && !block.steps && !turn.blocks[index - 1].steps && !parts.visible.has(turn.blocks[index - 1])) return
       let end = index + 1
       while (!block.steps && end < turn.blocks.length && !turn.blocks[end].steps && !parts.visible.has(turn.blocks[end])) end++
-      rows.push(<Trace key={'steps-' + index} turn={turn} running={turn.running && end === at}
+      rows.push(<Trace key={'steps-' + index} turn={turn} running={turn.running && end === at} interaction={end === at ? interaction : undefined}
         hidden={turn.blocks.slice(index, end)} loadDetail={loadDetail} />)
       return
     }
@@ -613,7 +619,7 @@ function TurnRowBase({ turn, result, loadDetail, promptRefs }: {
 export const TurnRow = memo(
   TurnRowBase,
   (prev, next) =>
-    prev.promptRefs === next.promptRefs && prev.loadDetail === next.loadDetail &&
+    prev.interaction === next.interaction && prev.promptRefs === next.promptRefs && prev.loadDetail === next.loadDetail &&
     prev.turn.running === next.turn.running && prev.result === next.result && sameEvents(prev.turn.events, next.turn.events),
 )
 

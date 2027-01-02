@@ -188,7 +188,11 @@ func (a *App) relatedRecipients(s model.Session) []model.Session {
 }
 
 func (a *App) conversationActions(c *ui.Context, s model.Session) {
-	actions := []pickOption{{label: "交接任务", value: "handoff"}, {label: "发到其他工作区", value: "new-location"}}
+	actions := []pickOption{
+		{label: "交接任务", value: "handoff", note: "带上最近的要求", disabled: a.reviews.busy},
+		{label: "新建关联对话", value: "linked", note: "从空白任务开始", disabled: a.reviews.busy},
+		{label: "发到其他工作区", value: "new-location"},
+	}
 	if s.Key == a.reviews.handoffTo {
 		if origin, ok := a.session(a.reviews.handoffFrom); ok {
 			actions = append(actions, pickOption{label: "返回来源对话", value: "session:" + origin.Key, tip: origin.Title})
@@ -207,9 +211,14 @@ func (a *App) conversationActions(c *ui.Context, s model.Session) {
 		}
 		sections = append(sections, pickSection{title: "续聊关联对话", options: options})
 	}
-	a.pickChip(c, "conversation-actions", "对话操作", "交接、续聊或发到其他工作区",
-		pickSpec{min: 164, max: 360, sections: sections}, func(value string) {
+	button := a.composerMenuButton(c, "conversation-actions", "交接", "交接任务、新建或续聊关联对话", false, false)
+	a.pickOpenOn(c, button, "conversation-actions",
+		pickSpec{large: true, min: 184, max: 360, sections: sections}, func(value string) {
 			switch value {
+			case "linked":
+				if !a.reviews.busy && a.reviews.create == nil {
+					a.openLinkedCreate(s, s.Engine, "")
+				}
 			case "handoff":
 				if a.reviews.busy {
 					return

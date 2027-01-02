@@ -116,3 +116,48 @@ func TestWriterBusyTextStillMarksIncomplete(t *testing.T) {
 		t.Fatalf("ErrorKind = %q, want busy", last.ErrorKind)
 	}
 }
+
+func TestComputerCompletionReplacesStreamAndFolds(t *testing.T) {
+	turn := &Turn{Key: "k"}
+	events := []engine.Event{
+		{Type: engine.TypeToolUse, Kind: engine.ToolKindComputer, Summary: "检查输入框", CallID: "c"},
+		{Type: engine.TypeToolResult, CallID: "c"},
+		{Type: engine.TypeAssistantDelta, StreamID: "s", Text: "::browser-com"},
+		{Type: engine.TypeNotice, Kind: engine.NoticeComputerComplete, StreamID: "s", Text: "Closed window"},
+		{Type: engine.TypeAssistant, Text: "done"},
+	}
+	var window []engine.Event
+	for _, e := range events {
+		if !Apply(turn, e) {
+			t.Fatal(e)
+		}
+		window = MergeWindowEvent(window, e)
+	}
+	if len(window) != 4 || len(turn.Blocks) != 3 || turn.Blocks[1].Kind != BlockNotice {
+		t.Fatalf("%+v", turn.Blocks)
+	}
+	blocks := ConversationPage([]*Turn{turn}, "codex", false)[0].Blocks
+	if len(blocks) != 2 || blocks[1].Text != "done" {
+		t.Fatalf("%+v", blocks)
+	}
+	g := blocks[0].Steps
+	if g == nil || g.To != 2 || g.Tools != 1 || g.Kinds["computer"] != 1 || g.ComputerTitle != "Closed window" || g.Pending != 0 {
+		t.Fatalf("%+v", g)
+	}
+}
+
+func TestComputerCommandCountPreservesCodeMode(t *testing.T) {
+	code := &Tool{Name: "exec", Kind: ToolOther}
+	turn := &Turn{Blocks: []*Block{
+		{Kind: BlockTool, Tool: &Tool{Kind: engine.ToolKindComputer}},
+		{Kind: BlockTool, Tool: code},
+	}}
+	other := ConversationPage([]*Turn{turn}, "claude", false)[0]
+	if other.Blocks[0].Steps.Kinds[ToolShell] != 0 {
+		t.Fatal("Codex command wrapper applied to another driver")
+	}
+	row := ConversationPage([]*Turn{turn}, "codex", false)[0]
+	if g := row.Blocks[0].Steps; g.Tools != 2 || g.Kinds[ToolShell] != 1 || code.Kind != ToolOther {
+		t.Fatalf("group %+v, tool %+v", g, code)
+	}
+}

@@ -30,6 +30,7 @@ func (a *App) sidebar(c *ui.Context) {
 	home := a.mode == modeHome
 	visible, roots := a.sidebarTree()
 	total, archived := a.treeCache.total, a.treeCache.archived
+	sourceTip, notice := sidebarSource(a.status)
 
 	ui.Column(c).Fill().Background(colors.sidebar).BorderEndWidth(1).BorderColor(t.Border).
 		Children(func() {
@@ -131,13 +132,13 @@ func (a *App) sidebar(c *ui.Context) {
 			}
 
 			ui.Divider(c)
-			ui.Row(c).Padding(12, 16, 6, 16).Gap(8).AlignItems(ui.Center).Children(func() {
+			ui.Row(c).Padding(10, 16, 10, 16).Gap(8).AlignItems(ui.Center).Children(func() {
 				// The footer's controls are icons: the bar is narrow enough
 				// that words break across lines, and the counts beside them
 				// carry the only text worth reading.
 				ui.Text(c, fmt.Sprintf("%d / %d", len(visible), total)).
 					FontSize(10.5).TextColor(t.TextMuted).SingleLine().
-					Tooltip(fmt.Sprintf("共 %d 个会话，显示 %d 个", total, len(visible)))
+					Tooltip(strings.TrimSpace(fmt.Sprintf("共 %d 个会话，显示 %d 个\n%s", total, len(visible), sourceTip)))
 				if archived > 0 || a.onlyArchived() {
 					tip := fmt.Sprintf("已归档 %d · 仅看已归档", archived)
 					fg := t.TextMuted
@@ -187,9 +188,39 @@ func (a *App) sidebar(c *ui.Context) {
 					a.refreshAsync(false)
 				}
 			})
-			ui.Text(c, a.status).FontSize(10.5).TextColor(t.TextMuted).SingleLine().
-				Padding(0, 12, 7, 12).Tooltip(a.status)
+			if notice != "" {
+				color := t.Warning
+				if strings.HasSuffix(a.status, " · 网关同步中") {
+					color = t.TextMuted
+				}
+				ui.Text(c, notice).FontSize(11).TextColor(color).SingleLine().Padding(0, 12, 7, 12).Tooltip(a.status)
+			}
 		})
+}
+
+// Keep the daemon wire format compatible. Sources belong with the count,
+// while an incomplete remote list needs a visible explanation.
+func sidebarSource(status string) (tip, notice string) {
+	rest, ok := strings.CutPrefix(status, "本机 · ")
+	if !ok {
+		return "", status
+	}
+	machine, state, _ := strings.Cut(rest, " · ")
+	local := "本机 " + machine
+	switch state {
+	case "":
+		return local, ""
+	case "网关":
+		return local + " 和通过网关同步的远程会话", ""
+	case "网关同步中":
+		return local, "正在同步远程会话…"
+	case "未连接网关":
+		return local, "未连接网关，仅显示本机会话"
+	case "网关读取失败":
+		return local, "远程会话同步失败"
+	default:
+		return local, state
+	}
 }
 
 // footerIcon is a compact icon action in the sidebar's footer, where a word
@@ -502,7 +533,7 @@ func (a *App) filterButton(c *ui.Context) {
 	groups := []sidebarFilterGroup{
 		multiSidebarFilter("工作空间", "全部工作空间", a.homeWorkspaceNames(), &a.workspaceChoices),
 		agents,
-		multiSidebarFilter("状态", "全部状态", []string{"仅活跃", "运行中", "待处理", "待回答", "已结束", "已完成", "失败", sidebarArchived}, &a.statusChoices),
+		multiSidebarFilter("状态", "全部状态", []string{"仅活跃", "运行中", "待处理", "待审批", "待回答", "已结束", "已完成", "失败", sidebarArchived}, &a.statusChoices),
 		{label: "最近更新时间", options: windows, pick: func(value string) { a.windowChoice = value }},
 	}
 	t := c.Theme()
@@ -591,7 +622,7 @@ func sidebarStatusMatches(status string, s model.Session, now time.Time) bool {
 	if s.Archived {
 		return status == sidebarArchived
 	}
-	running := runningStatus(s.Status) || s.Status == "" && s.Active
+	running := runningStatus(s.Status) && waitLabel(s) == "" || s.Status == "" && s.Active
 	switch status {
 	case "仅活跃":
 		return s.Active
@@ -599,8 +630,8 @@ func sidebarStatusMatches(status string, s model.Session, now time.Time) bool {
 		return running
 	case "待处理":
 		return !running && wantsAttention(s, now)
-	case "待回答":
-		return s.Status == "waiting" || s.Status == "incomplete" && s.IncompleteReason == "input_required"
+	case "待审批", "待回答":
+		return statusLabel(s.Status, s.IncompleteReason) == status
 	case "已结束":
 		return !s.Active && quietStatus(s.Status, s.IncompleteReason, s.Updated, now)
 	case "已完成", "失败":
@@ -1087,12 +1118,14 @@ func (a *App) sessionRowBody(c *ui.Context, s *model.Session, selected bool, sub
 // stopped short. Both the one-line tree row and the active list use it.
 func (a *App) sessionStateMark(c *ui.Context, s *model.Session) {
 	t := c.Theme()
+	display := displaySession(*s, a.detail)
+	s = &display
 	if s.IsWorktree {
 		ui.Icon(c, branchMark).Size(12, 12).TextColor(t.TextMuted).Label("独立工作树").Tooltip("独立工作树")
 	}
 	completed := s.Status == "completed" || s.Status == "done"
 	switch {
-	case runningStatus(s.Status) || s.Status == "" && s.Active:
+	case runningStatus(s.Status) && waitLabel(*s) == "" || s.Status == "" && s.Active:
 		ui.Spinner(c).Size(10, 10).TextColor(a.colors(c).action).
 			Tooltip(statusLabel(s.Status, s.IncompleteReason))
 	case showUnread(s) && (completed || s.Status == ""):
@@ -1323,6 +1356,7 @@ func (a *App) filterSessionRows(filter sessionRowFilter) ([]model.Session, sideb
 	includeArchived := slices.Contains(a.statusChoices, sidebarArchived)
 	onlyArchived := a.onlyArchived()
 	for _, s := range rows {
+		s = displaySession(s, a.detail)
 		if filter.hideSubagents && childAgent(&s) {
 			continue
 		}

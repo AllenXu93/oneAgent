@@ -249,6 +249,6 @@ func (w *worker) trySteer(turn *engine.Turn, spec TurnSpec) bool {
 	for _, event := range events {
 		w.writeLocked(event)
 	}
-	w.logMu.Unlock()
+	w.finishLog()
 	return err == nil
 }

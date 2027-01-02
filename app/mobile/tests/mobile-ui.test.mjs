@@ -345,6 +345,13 @@ test('running rows have a spinner, other alerts have dots and status names remai
     assert.equal(row.includes('role="progressbar"'), status === 'in_progress')
     assert.doesNotMatch(row.replace(/<[^>]*>/g, ''), /运行中|待回答|失败|已完成/)
   }
+  for (const [reason, label] of [['approval_required', '待审批'], ['input_required', '待回答']]) {
+    const row = renderToStaticMarkup(createElement(SessionRow, {
+      session: { title: 'demo', status: 'in_progress', incomplete_reason: reason },
+    }))
+    assert.ok(row.includes('>' + label + '<'))
+    assert.doesNotMatch(row, /role="progressbar"/)
+  }
   assert.deepEqual(tones, ['wait', 'fail'])
 })
 
@@ -643,7 +650,7 @@ test('board distinguishes preview from direct navigation and announces folded qu
     hiddenWaiting: true, onToggle: () => {},
   }))
   assert.match(markup, /预览会话 example，已完成/)
-  assert.match(markup, /有子 Agent 待回答/)
+  assert.match(markup, /有子 Agent 待处理/)
 })
 
 test('dismissed and previous-connection previews discard late responses without marking read', async () => {
@@ -1266,7 +1273,7 @@ test('only unresolved owned actions show choices and submit selected labels, not
   const replies = []
   const hooks = []
   let cursor
-  const { AgentActions } = component('components/AgentActions.tsx', {
+  const { AgentActions, pendingActions } = component('components/AgentActions.tsx', {
     ...surfaces,
     'react-native': {
       ...web, ScrollView: 'div', Text: 'span', View: 'div',
@@ -1286,11 +1293,29 @@ test('only unresolved owned actions show choices and submit selected labels, not
     options: [{ label: 'A' }, { label: 'B' }] }] }
   const ask = { type: 'notice', kind: 'agent_action', turn_id: 't', call_id: 'ask', input }
   const permission = { ...ask, call_id: 'cmd', input: { id: 'cmd', kind: 'command', decisions: ['accept', 'decline'] } }
+  const resolved = { ...permission, kind: 'agent_action_resolved' }
+  assert.equal(pendingActions([ask, permission]).reason, 'approval_required')
+  assert.equal(pendingActions([ask, permission, resolved]).reason, 'input_required')
+  assert.equal(pendingActions([permission, resolved]).reason, '')
+  assert.equal(pendingActions([permission, { type: 'user', turn_id: 'new' }]).reason, undefined)
   const render = (...events) => {
     cursor = 0
     buttons.clear()
-    return renderToStaticMarkup(createElement(AgentActions, { events, session: 's' }))
+    return renderToStaticMarkup(createElement(AgentActions, { actions: pendingActions(events).items, session: 's' }))
   }
+  const body = '正文\n'.repeat(2400) + '最后一行'
+  const write = { ...permission, input: { ...permission.input, kind: 'files', command: body,
+    reason: '/repo/article.md', write: { path: '/repo/article.md', overwrite: true } } }
+  const compact = render(write)
+  assert.match(compact, /允许覆盖文件/)
+  assert.equal(compact.split('/repo/article.md').length, 2)
+  assert.doesNotMatch(compact, /最后一行/)
+  buttons.get('查看完整内容').onPress()
+  assert.match(render(write), /最后一行/)
+  buttons.get('收起内容').onPress()
+  assert.doesNotMatch(render(write), /最后一行/)
+  assert.equal(replies.length, 0)
+  hooks.length = 0
   assert.equal(render({ ...ask, imported: true }), '')
   assert.equal(render(ask, { ...ask, kind: 'agent_action_resolved' }), '')
   assert.equal(render(ask, { type: 'user', turn_id: 'next' }), '')

@@ -243,6 +243,10 @@ var terminalMark = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/sv
 <path fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" d="M7 9.5l2.5 2.5L7 14.5M12.5 15H17"/>
 </svg>`))
 
+var computerMark = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round">
+<rect x="2" y="3" width="20" height="14" rx="2.5"/><path d="M9 17v4h6v-4"/>
+</svg>`))
+
 var searchMark = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
 <circle cx="10.5" cy="10.5" r="6.5" fill="none" stroke="currentColor" stroke-width="1.8"/>
 <path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" d="M15.4 15.4 21 21"/>
@@ -346,7 +350,7 @@ var plusMark = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" v
 <path fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" d="M12 5v14M5 12h14"/>
 </svg>`))
 
-// imageMark is the composer's clipboard image paste button.
+// imageMark identifies image assets in results.
 var imageMark = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
 <rect x="3.5" y="4.5" width="17" height="15" rx="2.5" fill="none" stroke="currentColor" stroke-width="1.8"/>
 <circle cx="9" cy="10" r="1.6" fill="currentColor"/>
@@ -642,6 +646,9 @@ func quietStatus(status, reason string, updated, now time.Time) bool {
 }
 
 func statusLabel(status, reason string) string {
+	if label := waitLabel(model.Session{Status: status, IncompleteReason: reason}); label != "" {
+		return label
+	}
 	switch status {
 	case "running", "in_progress", "working", "starting", "active":
 		return "运行中"

@@ -2,7 +2,10 @@ package view
 
 import (
 	"context"
+	"fmt"
 	"slices"
+	"strings"
+	"unicode/utf8"
 
 	"github.com/AllenXu93/oneAgent/engine"
 	"github.com/AllenXu93/oneAgent/pkg/daemonapi"
@@ -10,11 +13,12 @@ import (
 )
 
 type actionForm struct {
-	answers map[string]*string
-	choices map[string][]string
-	sending bool
-	sent    bool
-	err     string
+	expanded bool
+	answers  map[string]*string
+	choices  map[string][]string
+	sending  bool
+	sent     bool
+	err      string
 }
 
 type actionKey struct{ session, turn, id string }
@@ -39,7 +43,7 @@ func (a *App) agentActions(c *ui.Context) {
 		return
 	}
 	_, h := c.Size()
-	ui.Scroll(c).FillWidth().MaxHeight(max(140, min(360, h*.42))).Gap(6).Children(func() {
+	ui.Scroll(c).FillWidth().MaxWidth(a.chatWidth()).AlignSelf(ui.Center).MaxHeight(max(160, min(400, h*.5))).Gap(6).Padding(0, 0, 8, 0).Children(func() {
 		for _, pending := range d.Actions {
 			action := pending.Action
 			title := actionTitles[action.Kind]
@@ -80,13 +84,8 @@ func (a *App) agentActions(c *ui.Context) {
 				})
 			}
 			t := c.Theme()
-			ui.Column(c).FillWidth().Padding(10, 12).Gap(6).Border(1, t.Warning).Radius(8).Children(func() {
-				ui.Text(c, title).Bold().TextColor(t.Text)
-				for _, text := range []string{action.Reason, action.Command, action.CWD} {
-					if text != "" {
-						ui.Text(c, text).FontSize(12).TextColor(t.Text)
-					}
-				}
+			ui.Column(c).FillWidth().Padding(12, 14).Gap(8).Background(t.Surface).Border(1, t.Border).Radius(14).Children(func() {
+				actionDetails(c, title, d.Session.Engine, action, form)
 				canAnswer := !form.sending && !form.sent
 				for _, q := range action.Questions {
 					if q.Header != "" {
@@ -125,7 +124,7 @@ func (a *App) agentActions(c *ui.Context) {
 						ui.TextArea(c, value).Lines(1, 4).FillWidth().Label(q.Question).Placeholder(placeholder).Disabled(!canAnswer)
 					}
 				}
-				ui.Row(c).FillWidth().Wrap().Gap(8).Children(func() {
+				ui.Row(c).FillWidth().Wrap().Justify(ui.End).Gap(8).Children(func() {
 					if action.Kind == "input" {
 						reply := engine.ActionReply{Answers: map[string]string{}, Choices: map[string][]string{}}
 						for id, value := range form.answers {
@@ -171,5 +170,67 @@ func (a *App) agentActions(c *ui.Context) {
 				}
 			})
 		}
+	})
+}
+
+// Keep the decision buttons in reach. A write's contents are untrusted
+// plain text, including when the file itself contains Markdown.
+func actionDetails(c *ui.Context, title, agent string, action engine.Action, form *actionForm) {
+	t := c.Theme()
+	write := action.Write
+	if action.Kind == "files" && write != nil {
+		title = "允许写入文件？"
+		if write.Overwrite {
+			title = "允许覆盖文件？"
+		}
+	}
+	ui.Row(c).FillWidth().Wrap().AlignItems(ui.Center).Gap(7).Children(func() {
+		if action.Kind == "files" {
+			ui.Icon(c, pencilMark).Size(15, 15).TextColor(t.Warning)
+		}
+		ui.Text(c, title).Bold().FontSize(13).TextColor(t.Text)
+		if agent != "" {
+			ui.Text(c, agent).FontSize(11).TextColor(t.TextMuted).Background(t.SurfaceHover).Padding(2, 6).Radius(5)
+		}
+		if write != nil {
+			ui.Text(c, fmt.Sprintf("%d 个字符", utf8.RuneCountInString(action.Command))).FontSize(11).TextColor(t.TextMuted)
+		}
+	})
+	if write != nil {
+		ui.Text(c, write.Path).FontSize(12).TextColor(t.Text).FillWidth()
+	}
+	if action.Reason != "" && (write == nil || action.Reason != write.Path) {
+		ui.Text(c, action.Reason).FontSize(12).TextColor(t.Text).FillWidth()
+	}
+	if action.CWD != "" {
+		ui.Text(c, action.CWD).FontSize(11).TextColor(t.TextMuted).FillWidth()
+	}
+	text := action.Command
+	if text == "" && write == nil {
+		return
+	}
+	if write != nil && text == "" {
+		ui.Text(c, "将写入空文件").FontSize(12).TextColor(t.Warning)
+		return
+	}
+	long := write != nil || len(text) > 240 || strings.Count(text, "\n") >= 3
+	if long {
+		label := "查看完整内容"
+		if form.expanded {
+			label = "收起内容"
+		}
+		if ui.Button(c, label).FontSize(12).TextColor(t.Accent).Clicked() {
+			form.expanded = !form.expanded
+		}
+		if !form.expanded {
+			if write == nil {
+				ui.Text(c, oneLine(text, 100)).FontSize(12).MaxLines(2).TextColor(t.TextMuted).FillWidth()
+			}
+			return
+		}
+	}
+	_, h := c.Size()
+	ui.Scroll(c).FillWidth().MaxHeight(min(150, max(60, h*.5-184))).Background(t.SurfaceHover).Radius(8).Padding(8, 10).Children(func() {
+		ui.Text(c, text).Font("monospace").FontSize(12).FillWidth().TextColor(t.Text)
 	})
 }

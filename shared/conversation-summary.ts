@@ -9,11 +9,23 @@ export interface StepGroup {
   failed?: number
   pending?: number
   duration_ms?: number
+  computer_title?: string
 }
 
-export function stepLabel(group: StepGroup) {
+export function stepLabel(group: StepGroup, interaction?: string) {
   const labels = []
-  if (group.tools) {
+  const computer = group.kinds?.computer ?? 0
+  if (interaction) {
+    labels.push(interaction)
+    if (group.tools) labels.push(group.tools + ' 个工具')
+  } else if (computer) {
+    const commands = group.kinds?.shell ?? 0
+    labels.push((group.pending ? '正在执行 · ' : '') + computer + ' 次电脑操作')
+    if (commands) labels.push(commands + ' 条命令')
+    if (group.tools > computer + commands) labels.push((group.tools - computer - commands) + ' 个其他工具')
+  } else if (!group.tools && group.computer_title) {
+    labels.push(group.computer_title)
+  } else if (group.tools) {
     const count = group.kinds?.shell === group.tools ? group.tools + ' 条命令' : group.tools + ' 个工具'
     labels.push((group.pending ? '正在执行 ' : '已运行 ') + count)
   }

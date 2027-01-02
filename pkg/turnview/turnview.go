@@ -89,6 +89,7 @@ const (
 type Block struct {
 	Steps      *StepGroup     `json:"steps,omitempty"`
 	Action     *engine.Action `json:"action,omitempty"`
+	NoticeKind string         `json:"notice_kind,omitempty"`
 	ActionKind string         `json:"action_kind,omitempty"`
 	Started    time.Time      `json:"-"`
 

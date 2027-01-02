@@ -225,13 +225,20 @@ func TestExplicitConversationActionsKeepCreateAndHandoffDistinct(t *testing.T) {
 	app.openSession(origin.Key)
 	view := ui.NewTester(app.View, 1400, 900)
 	view.Frame()
-	if view.HasText("交接任务") || !view.HasText("对话操作") {
+	if view.HasText("交接任务") || !view.HasText("交接") {
 		t.Fatal("conversation actions should be inside the composer menu")
 	}
-	if err := view.Click("＋ 新建关联对话"); err != nil {
+	if view.HasText("＋ 新建关联对话") || view.HasText("新建关联对话") {
+		t.Fatal("linked creation should only appear inside the handoff menu")
+	}
+	if err := view.Click("交接"); err != nil {
 		t.Fatal(err)
 	}
-	if form := app.reviews.create; form == nil || form.handoff || form.recipient != "" {
+	view.Frame()
+	if err := view.Click("新建关联对话"); err != nil {
+		t.Fatal(err)
+	}
+	if form := app.reviews.create; form == nil || form.handoff || form.recipient != "" || form.draft != "" {
 		t.Fatalf("create form = %+v", form)
 	}
 	app.reviews.create = nil
@@ -241,7 +248,7 @@ func TestExplicitConversationActionsKeepCreateAndHandoffDistinct(t *testing.T) {
 		Child: &handoff.Child{NativeID: recipient.NativeID},
 	}}
 	view.Frame()
-	if err := view.Click("对话操作"); err != nil {
+	if err := view.Click("交接"); err != nil {
 		t.Fatal(err)
 	}
 	view.Frame()
@@ -288,7 +295,7 @@ func TestHandoffContinuesRelatedRemoteConversationOutsideNewSessionScope(t *test
 	}}
 	view := ui.NewTester(app.View, 1280, 900)
 	view.Frame()
-	if err := view.Click("对话操作"); err != nil {
+	if err := view.Click("交接"); err != nil {
 		t.Fatal(err)
 	}
 	view.Frame()

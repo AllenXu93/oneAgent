@@ -35,7 +35,7 @@ func (w *worker) parsedEvent(event engine.Event) {
 		return
 	}
 	w.logMu.Lock()
-	defer w.logMu.Unlock()
+	defer w.finishLog()
 	if event.Type == engine.TypeError {
 		w.lastParsedError = event.Text
 	}
@@ -77,11 +77,36 @@ func (w *worker) writeLocked(event engine.Event) {
 		fmt.Fprintln(w.stderr, "write event:", err)
 		return
 	}
-	if event.StreamID != "" && (event.Type == engine.TypeAssistant || event.Type == engine.TypeThinking) {
+	if !event.Imported && event.Type == engine.TypeNotice && event.CallID != "" &&
+		(event.Kind == engine.ActionRequested || event.Kind == engine.ActionResolved) {
+		w.actionChanges = append(w.actionChanges, event)
+	}
+	if event.StreamID != "" && (event.Type == engine.TypeAssistant || event.Type == engine.TypeThinking || event.Kind == engine.NoticeComputerComplete) {
 		w.subMu.Lock()
 		w.drafts = slices.DeleteFunc(w.drafts, func(draft engine.Event) bool { return draft.StreamID == event.StreamID })
 		w.subMu.Unlock()
 	}
+}
+
+// Metadata writers can append to the log. Release logMu first, then drain
+// committed changes in log order even when another callback races a reply.
+func (w *worker) finishLog() {
+	changed := len(w.actionChanges) != 0
+	w.logMu.Unlock()
+	if !changed {
+		return
+	}
+	w.save("update pending actions", func(s *Session) {
+		w.logMu.Lock()
+		changes := w.actionChanges
+		w.actionChanges = nil
+		w.logMu.Unlock()
+		for _, event := range changes {
+			if s.Active != nil && s.Active.ID == event.TurnID {
+				s.Active.applyAction(event)
+			}
+		}
+	})
 }
 
 func (w *worker) stop() {

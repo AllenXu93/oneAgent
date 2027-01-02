@@ -35,12 +35,8 @@ func TestSessionSwitchKeyboardPreservesDraftAndOrder(t *testing.T) {
 	w.Key(0, ui.KeyEnter)
 	w.Frame()
 	w.Frame()
-	if a.tabs.right != "c:codex:n1" || a.tabs.preview == nil || a.pickOpen != "" || a.draft != "未发送" || a.selected != "m:a" || !a.sidebarCollapsed {
-		t.Fatal("search did not open the frozen selection on the right")
-	}
-	clickAccess(t, w, "切换到主区")
-	if a.selected != "c:codex:n1" || a.draft != "" {
-		t.Fatal("failed to promote peer")
+	if a.selected != "c:codex:n1" || a.tabs.right != "" || a.tabs.preview != nil || a.pickOpen != "" || a.draft != "" || !a.sidebarCollapsed || !slices.Equal(a.tabs.keys, []string{"m:a", "c:codex:n1"}) {
+		t.Fatalf("search did not open the frozen selection in a new tab: %s %v", a.selected, a.tabs.keys)
 	}
 	open()
 	w.Type("pricing")
@@ -48,10 +44,9 @@ func TestSessionSwitchKeyboardPreservesDraftAndOrder(t *testing.T) {
 	w.Key(0, ui.KeyEnter)
 	w.Frame()
 	w.Frame()
-	if a.tabs.right != "m:a" || a.pickOpen != "" {
-		t.Fatal("did not reopen right peer")
+	if len(a.tabs.keys) != 2 || a.tabs.right != "" || a.pickOpen != "" {
+		t.Fatal("search should reuse the existing tab")
 	}
-	clickAccess(t, w, "切换到主区")
 	if a.selected != "m:a" || a.draft != "未发送" || a.query != "" {
 		t.Fatalf("return to %q draft=%q search=%q", a.selected, a.draft, a.query)
 	}
@@ -73,7 +68,7 @@ func TestSessionSwitchCompactClickAndClose(t *testing.T) {
 	a.sidebarCollapsed = true
 	w := ui.NewTester(a.View, 760, 520)
 	w.Frame()
-	w.Key(ui.Cmd, ui.KeyK)
+	w.Key(ui.Cmd, ui.KeyD)
 	w.Frame()
 	w.Type("desktop")
 	w.Frame()
@@ -168,8 +163,8 @@ func TestSessionSwitchEscapeKeepsReview(t *testing.T) {
 	w.Key(0, ui.KeyEnter)
 	w.Frame()
 	w.Frame()
-	if a.results.panel != nil || a.tabs.preview == nil || a.tabs.right != "c:codex:n1" {
-		t.Fatal("review hid the selected side conversation")
+	if a.results.panel != nil || a.tabs.preview != nil || a.tabs.right != "" || a.selected != "c:codex:n1" {
+		t.Fatal("review hid the selected tab")
 	}
 }
 
@@ -241,5 +236,66 @@ func TestLargeActivityListBuildsOnlyVisibleRows(t *testing.T) {
 	w.Frame()
 	if !w.HasText("the open session") || len(a.treeCache.visible) != 1 {
 		t.Fatal("new filter did not restore first row")
+	}
+}
+
+func TestSidebarSearchDestination(t *testing.T) {
+	f := newFakeSource(t)
+	peer := f.rows[1]
+	f.events[peer.Key] = []engine.Event{{Type: engine.TypeUser, Time: peer.Updated, Text: "完整消息检索", TurnID: "question"}}
+	a := New(&messageSearchSource{fakeSource: f})
+	a.status = "本机 · macbook · 网关"
+	w := ui.NewTester(a.View, 1200, 800)
+	w.Frame()
+	if w.HasText(a.status) {
+		t.Fatal("raw source line should not be visible")
+	}
+	for _, label := range []string{"打开新标签页", "选择分屏会话"} {
+		if _, ok := w.AccessByRole(ui.RoleButton, label); ok {
+			t.Fatal("redundant title action", label)
+		}
+	}
+	clickAccess(t, w, "搜索")
+	w.Frame()
+	w.Type("pagination")
+	w.Frame()
+	if w.HasText("右侧分屏") || w.HasText("新标签页") || a.pickQuery != "pagination" {
+		t.Fatal(w.Texts())
+	}
+	w.Key(0, ui.KeyEnter)
+	w.Frame()
+	w.Frame()
+	if a.selected != "c:codex:n2" || a.tabs.right != "" || len(a.tabs.keys) != 2 {
+		t.Fatalf("selection %s tabs %v right %s", a.selected, a.tabs.keys, a.tabs.right)
+	}
+	w.Key(ui.Cmd|ui.Shift, ui.KeyF)
+	w.Frame()
+	w.Type("完整消息")
+	w.Frame()
+	w.Key(0, ui.KeyEnter)
+	w.Frame()
+	w.Frame()
+	if a.selected != peer.Key || a.tabs.right != "" || !a.completions.searchQuestion {
+		t.Fatalf("message match lost: selection %s, right %s, question %v", a.selected, a.tabs.right, a.completions.searchQuestion)
+	}
+	a.status = "本机 · macbook · 网关读取失败"
+	w.Frame()
+	if !w.HasText("远程会话同步失败") {
+		t.Fatal("gateway failure hidden")
+	}
+}
+
+func TestSidebarSource(t *testing.T) {
+	for _, tc := range []struct{ status, notice string }{
+		{"本机 · macbook", ""},
+		{"本机 · macbook · 网关", ""},
+		{"本机 · macbook · 网关同步中", "正在同步远程会话…"},
+		{"本机 · macbook · 网关读取失败", "远程会话同步失败"},
+		{"本机 · macbook · 未连接网关", "未连接网关，仅显示本机会话"},
+	} {
+		tip, notice := sidebarSource(tc.status)
+		if !strings.Contains(tip, "macbook") || notice != tc.notice {
+			t.Fatal(tc.status, tip, notice)
+		}
 	}
 }

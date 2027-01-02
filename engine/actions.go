@@ -5,11 +5,14 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
+	"strings"
 
+	"github.com/AllenXu93/oneAgent/engine/driver/acp"
 	"github.com/AllenXu93/oneAgent/engine/driver/action"
 )
 
 type Action = action.Action
+type FileWrite = action.FileWrite
 type ActionQuestion = action.ActionQuestion
 type ActionOption = action.ActionOption
 type ActionReply = action.ActionReply
@@ -89,6 +92,12 @@ func PendingActions(events []Event) []PendingAction {
 			if json.Unmarshal(e.Input, &a) != nil || a.ID != e.CallID ||
 				slices.ContainsFunc(pending, func(p PendingAction) bool { return p.ID == a.ID }) {
 				continue
+			}
+			// Older ACP workers joined the location and raw input in Command.
+			if a.Kind == "files" && a.Write == nil && strings.HasPrefix(a.Reason, "File ") {
+				if path, raw, ok := strings.Cut(a.Command, "\n"); ok {
+					acp.ProjectWrite(&a, []string{path}, json.RawMessage(raw))
+				}
 			}
 			pending = append(pending, PendingAction{Action: a, TurnID: turnID})
 		}

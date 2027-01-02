@@ -249,6 +249,11 @@ type FleetFeedMessage struct {
 	InventoryChanged bool       `json:"inventory_changed,omitempty"`
 }
 
+type FleetApproval struct {
+	Key    string               `json:"key"`
+	Change store.ApprovalChange `json:"change"`
+}
+
 // FleetActionReply answers an agent's approval or clarification request.
 type FleetActionReply struct {
 	Key      string             `json:"key"`

@@ -47,9 +47,8 @@ func paneTitle(c *ui.Context, title string) ui.Element {
 func (a *App) header(c *ui.Context) {
 	t := c.Theme()
 	d := a.detail
-	s := d.Session
+	s := displaySession(d.Session, d)
 	width := a.mainPaneWidth(c)
-	compact := width < 780
 	stack := width < 410
 	// The last committed viewport includes the composer, expanded details
 	// and terminal. Dock temporarily without changing the saved preference.
@@ -76,15 +75,8 @@ func (a *App) header(c *ui.Context) {
 		// an open ··· menu keeps them on screen so its anchor stays put.
 		controls := func(bar ui.Element) {
 			showIcons := !a.headerAutoHide || bar.Hovered() || a.pickOpen == "header-more" || a.paper.panel.open
-			linkedLabel := "＋ 新建关联对话"
-			if compact {
-				linkedLabel = "＋"
-			}
-			if ui.Button(c, linkedLabel).Label("＋ 新建关联对话").Tooltip("新建关联对话").Height(26).Padding(0, 8).FontSize(12).
-				Disabled(a.reviews.busy || a.reviews.create != nil).Clicked() {
-				a.openLinkedCreate(s, s.Engine, "")
-			}
-			if a.reviews.overview.NativeID == "" && a.toolbox.docked {
+			a.traceSwitch(c, width)
+			if a.tracePane == nil && a.reviews.overview.NativeID == "" && a.toolbox.docked {
 				a.toolboxButton(c)
 			}
 			a.headerIcons(c, showIcons, width < 700)
@@ -120,6 +112,9 @@ func (a *App) header(c *ui.Context) {
 					label := statusLabel(s.Status, s.IncompleteReason)
 					ui.Row(c).Size(7, 7).Radius(3.5).Background(color).Label(label).Tooltip(label).
 						Margin(0, 0, 3, 0)
+					if waitLabel(s) != "" {
+						ui.Text(c, label).FontSize(11).FontWeight(600).TextColor(color).SingleLine()
+					}
 				}
 				if width >= headerCostWidth {
 					ui.Text(c, relative(s.Updated)).FontSize(11).TextColor(t.TextMuted).SingleLine()
@@ -388,24 +383,6 @@ func (a *App) headerDetails(c *ui.Context) {
 	s := d.Session
 	ui.Column(c).Gap(5).Padding(2, 0, 2, 30).Children(func() {
 		a.headerDirectory(c, s)
-		policy := "未同步"
-		if s.ManagedID == "" {
-			policy = "原生 CLI 管理"
-		} else if a.approvalKey == a.selected {
-			switch a.approvalMode {
-			case "default":
-				policy = "默认策略"
-			case "native":
-				policy = "沿用原会话"
-			case "interactive":
-				policy = "交互审批"
-			case "no-tools":
-				policy = "禁用工具"
-			case "bypass":
-				policy = "跳过审批"
-			}
-		}
-		ui.Text(c, "权限 · "+policy).FontSize(11.5).TextColor(t.TextMuted).SingleLine()
 		if width := a.mainPaneWidth(c); width < headerCostWidth {
 			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 				if branch := a.sessionBranch(s); width < headerBranchWidth && branch != "" {

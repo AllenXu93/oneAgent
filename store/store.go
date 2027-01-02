@@ -62,6 +62,9 @@ const (
 // ReasonInputRequired is the IncompleteReason of a session waiting for an answer.
 const ReasonInputRequired = "input_required"
 
+// ReasonApprovalRequired identifies a live turn paused for authorization.
+const ReasonApprovalRequired = "approval_required"
+
 // ReasonTimeout is the IncompleteReason of a managed turn that reached the deadline its
 // host gave it. The session itself stays usable.
 const ReasonTimeout = "timeout"
@@ -194,7 +197,8 @@ type Session struct {
 	State  string `json:"state,omitempty"`
 	Status string `json:"status"`
 	// IncompleteReason says why an incomplete session stopped short, such as
-	// "input_required" or "interrupted".
+	// "input_required" or "interrupted". For in_progress rows it can also
+	// describe a pending interaction without changing the worker lifecycle.
 	IncompleteReason string `json:"incomplete_reason,omitempty"`
 	// Owner names the host that keeps this session's content itself, such as "senate".
 	// A Sink gets the row and no events for an owned session.
@@ -649,9 +653,24 @@ type Transcript struct {
 
 // QueueSnapshot is opt-in. Older clients still receive a bare array.
 type QueueSnapshot struct {
-	Items      []QueuedMessage `json:"items"`
-	Approval   string          `json:"approval,omitempty"`
-	ActiveTurn string          `json:"active_turn,omitempty"`
+	ApprovalOptions []string        `json:"approval_options,omitempty"`
+	Items           []QueuedMessage `json:"items"`
+	Approval        string          `json:"approval,omitempty"`
+	ActiveTurn      string          `json:"active_turn,omitempty"`
+}
+
+// ApprovalChange binds a choice to the session and policy displayed by the client.
+type ApprovalChange struct {
+	ManagedID string `json:"managed_id"`
+	Expected  string `json:"expected"`
+	Mode      string `json:"mode"`
+}
+
+// Remote clients may toggle interactive approval, but cannot grant Full
+// or lift a tool restriction made by the host.
+func (p ApprovalChange) RemoteAllowed() bool {
+	return p.ManagedID != "" && p.Expected != "" && p.Expected != "no-tools" &&
+		(p.Mode == "interactive" || p.Mode == "default")
 }
 
 // QueuedMessage is the part of a waiting turn a client needs to display.
@@ -683,7 +702,10 @@ const WorkspaceRulesKind = "workspace-rules"
 // Version 14 adds per-turn Codex service tier overrides (Fast / Standard).
 // Version 15 lists one level of directories on the target machine.
 // Version 16 prevents older daemons silently dropping interactive mode.
-const CommandVersion = CommandInteractiveVersion
+// Version 17 changes the approval policy of an existing idle session.
+const CommandVersion = CommandApprovalVersion
+
+const CommandApprovalVersion = 17
 
 const CommandInteractiveVersion = 16
 
@@ -705,6 +727,9 @@ const (
 // RequiredVersion is the lowest format that can carry this command. A command says this
 // rather than CommandVersion, so an older daemon still takes what it can run correctly.
 func (c Command) RequiredVersion() int {
+	if c.Kind == "set_approval" || c.ApprovalChange != nil {
+		return CommandApprovalVersion
+	}
 	if c.Interactive {
 		return CommandInteractiveVersion
 	}
@@ -766,20 +791,21 @@ func (c Command) IsAgyCopy() bool {
 // Command is what a daemon accepts from another machine. It deliberately has no binary
 // path or free arguments: database access must not mean running an arbitrary program.
 type Command struct {
-	Interactive bool               `json:"interactive,omitempty"`
-	ForkTarget  *engine.ForkTarget `json:"fork_target,omitempty"`
-	Handoff     json.RawMessage    `json:"handoff,omitempty"`
-	Version     int                `json:"version,omitempty"`
-	Kind        string             `json:"kind"` // run, send, queue, steer, remove, cancel, compact, stop, archive, usage, workspace_dirs
-	Engine      string             `json:"engine,omitempty"`
-	CWD         string             `json:"cwd,omitempty"`
-	Path        string             `json:"path,omitempty"`
-	After       string             `json:"after,omitempty"`
-	Model       string             `json:"model,omitempty"`
-	Effort      string             `json:"effort,omitempty"`
-	ServiceTier string             `json:"service_tier,omitempty"`
-	Resume      string             `json:"resume,omitempty"`
-	Fork        bool               `json:"fork,omitempty"`
+	ApprovalChange *ApprovalChange    `json:"approval_change,omitempty"`
+	Interactive    bool               `json:"interactive,omitempty"`
+	ForkTarget     *engine.ForkTarget `json:"fork_target,omitempty"`
+	Handoff        json.RawMessage    `json:"handoff,omitempty"`
+	Version        int                `json:"version,omitempty"`
+	Kind           string             `json:"kind"` // run, send, queue, steer, remove, cancel, compact, stop, archive, usage, workspace_dirs
+	Engine         string             `json:"engine,omitempty"`
+	CWD            string             `json:"cwd,omitempty"`
+	Path           string             `json:"path,omitempty"`
+	After          string             `json:"after,omitempty"`
+	Model          string             `json:"model,omitempty"`
+	Effort         string             `json:"effort,omitempty"`
+	ServiceTier    string             `json:"service_tier,omitempty"`
+	Resume         string             `json:"resume,omitempty"`
+	Fork           bool               `json:"fork,omitempty"`
 	// ForkAt is the native message the fork starts at, in the same forms as the CLI's
 	// --fork-at. The other machine resolves a turn from its own transcripts.
 	ForkAt string `json:"fork_at,omitempty"`

@@ -12,9 +12,9 @@ export function useQueueSync(
   gateway: string, token: string, ref: Ref, managedID: string | undefined,
   active: boolean, connected: boolean, running: boolean, busy: boolean,
   transcript: RefObject<Transcript | null>, setQueue: Dispatch<SetStateAction<Queue>>,
-  signOut: () => Promise<void>, connection: () => boolean,
+  signOut: () => Promise<void>, connection: () => boolean, detailsOpen: boolean,
 ) {
-  const [snapshot, setSnapshot] = useState<{ ref: Ref; managedID?: string; approval?: string; activeTurn?: string }>()
+  const [snapshot, setSnapshot] = useState<{ ref: Ref; managedID?: string; approval?: string; approvalOptions?: string[]; activeTurn?: string }>()
   const [error, setError] = useState('')
   useEffect(() => {
     if (!active || !managedID || busy) return
@@ -23,10 +23,10 @@ export function useQueueSync(
     async function refresh() {
       let repeat = running
       try {
-        const { result, approval, activeTurn } = await api.queue(gateway, token, ref, controller.signal)
+        const { result, approval, approvalOptions, activeTurn } = await api.queue(gateway, token, ref, controller.signal)
         if (controller.signal.aborted) return
-        setSnapshot({ ref, managedID, approval, activeTurn })
-        repeat ||= result.length > 0
+        setSnapshot({ ref, managedID, approval, approvalOptions, activeTurn })
+        repeat ||= result.length > 0 || !!activeTurn
         const events = transcript.current?.events ?? []
         setQueue(previous => reconcileQueue(previous, refOf(ref), result, events,
           turn => queuedDrafts.read(connection, queuedKey(refOf(ref), turn))))
@@ -53,7 +53,8 @@ export function useQueueSync(
       controller.abort()
       clearTimeout(timer)
     }
-  }, [active, busy, connected, connection, gateway, managedID, ref, running, setQueue, signOut, token, transcript])
+  }, [active, busy, connected, connection, detailsOpen, gateway, managedID, ref, running, setQueue, signOut, token, transcript])
   const current = managedID && snapshot?.ref === ref && snapshot.managedID === managedID ? snapshot : undefined
-  return { error: managedID ? error : '', approval: current?.approval, activeTurn: current?.activeTurn }
+  return { error: managedID ? error : '', approval: current?.approval, approvalOptions: current?.approvalOptions,
+    activeTurn: current?.activeTurn, clearSnapshot: () => setSnapshot(undefined) }
 }

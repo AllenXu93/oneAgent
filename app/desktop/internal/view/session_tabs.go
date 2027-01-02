@@ -15,21 +15,20 @@ var splitAgentMark = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/
 type sessionTarget int
 
 const (
-	switchHere sessionTarget = iota
+	switchSearch sessionTarget = iota
 	switchNewTab
 	switchBeside
 )
 
 type sessionTabs struct {
-	keys      []string
-	index     map[string]int
-	rev       uint64
-	right     string
-	target    sessionTarget
-	reveal    string
-	preview   *sideConversation
-	searchHit *messageHit // selected excerpt only, never the entire results slice
-	ratio     float32
+	keys    []string
+	index   map[string]int
+	rev     uint64
+	right   string
+	target  sessionTarget
+	reveal  string
+	preview *sideConversation
+	ratio   float32
 	// Width assigned during the current frame, shared by the header and composer.
 	mainWidth     float32
 	foldedSidebar bool
@@ -66,7 +65,7 @@ func (a *App) chooseSessionFor(target sessionTarget) {
 	a.includeMessages = false
 	a.switchList = ui.ListState{}
 	a.switchRows = a.homeSessions()
-	if target != switchHere {
+	if target != switchSearch {
 		a.switchRows = slices.DeleteFunc(a.switchRows, func(s model.Session) bool {
 			return s.Key == a.selected || s.Archived || completionOnly(s) || a.shellAt(s.Key) != nil
 		})
@@ -76,6 +75,10 @@ func (a *App) chooseSessionFor(target sessionTarget) {
 }
 
 func (a *App) openTab(key string, target sessionTarget) bool {
+	return a.openTabAt(key, target, nil)
+}
+
+func (a *App) openTabAt(key string, target sessionTarget, hit *messageHit) bool {
 	if _, ok := a.tabSession(key); !ok || !a.tabsAvailable() || key == a.selected {
 		return false
 	}
@@ -97,16 +100,14 @@ func (a *App) openTab(key string, target sessionTarget) bool {
 		// opened later can still suspend the pair as usual.
 		a.closeTurnResult()
 		a.filePane = nil
-		t.searchHit = nil
-		if t.preview != nil {
-			t.preview.matchShown = false
-		}
 		t.right = key
 		t.reveal = key
 		if !a.sidebarCollapsed && a.layoutWidth > 0 && a.layoutWidth-a.sidebarWidth < minSessionPair {
 			t.foldedSidebar = true
 			a.sidebarCollapsed = true
 		}
+	} else if hit != nil {
+		a.openMessageHit(*hit)
 	} else {
 		a.openSession(key)
 	}
@@ -122,7 +123,6 @@ func (a *App) tabSelected(key string) {
 		return
 	}
 	if key == t.right {
-		t.searchHit = nil
 		t.right = a.selected
 		t.stopPreview()
 	}
@@ -138,7 +138,6 @@ func (a *App) tabSelected(key string) {
 
 func (a *App) exitPair() {
 	t := &a.tabs
-	t.searchHit = nil
 	t.right = ""
 	t.stopPreview()
 	if t.foldedSidebar {
@@ -290,7 +289,7 @@ const minSessionPair = 740
 func (a *App) prepareSessionPair(width float32) {
 	t := &a.tabs
 	t.mainWidth = 0
-	// The same follower and split layout serve assistant sources and search.
+	// The same follower and split layout serve assistant sources and explicit splits.
 	// The assistant owns only its target, never the regular tab selection.
 	var s model.Session
 	var ok bool

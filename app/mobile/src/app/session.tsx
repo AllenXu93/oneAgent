@@ -21,7 +21,7 @@ import { Archive, ArrowDown, ChevronDown, ChevronLeft, CircleSlash, Ellipsis, Pe
 import { CompletionTurn } from '@/components/CompletionTurn'
 import { FilePreview } from '@/components/FilePreview'
 import { RemoteTerminal } from '@/components/RemoteTerminal'
-import { AgentActions } from '@/components/AgentActions'
+import { AgentActions, pendingActions } from '@/components/AgentActions'
 import { completionKey, completionOnly, completionTarget, visibleTurns } from '@/lib/completions'
 import { ConversationPager } from '@/components/ConversationPager'
 import { useConversationPager } from '@/lib/useConversationPager'
@@ -68,6 +68,7 @@ import {
   sessionPrice,
   sessionLocation,
   shortPath,
+  interactionLabel,
   statusLabel,
   statusTone,
   title,
@@ -688,7 +689,8 @@ function ConversationScreen({ scope }: { scope: string }) {
   // The watched transcript owns the turn state once it arrives.
   const sessionStatus = session?.status
   const liveStatus = transcript?.status || sessionStatus || ''
-  const live = { status: liveStatus, incomplete_reason: session?.incomplete_reason }
+  const requests = useMemo(() => pendingActions(transcript?.events ?? []), [transcript?.events])
+  const live = { status: liveStatus, incomplete_reason: requests.reason ?? session?.incomplete_reason }
   const tone = statusTone(live)
 
   // Draft snapshots reuse the indexed formal history when the active turn is known.
@@ -1015,9 +1017,10 @@ function ConversationScreen({ scope }: { scope: string }) {
   }
 
   const running = isLive(live)
-  const { error: queueError, approval, activeTurn } = useQueueSync(gateway, token, ref, session?.managed_id,
+  const [approvalSaving, setApprovalSaving] = useState(false)
+  const { error: queueError, approval, approvalOptions, activeTurn, clearSnapshot } = useQueueSync(gateway, token, ref, session?.managed_id,
     valid && authorizedResults && focused && foreground && !completionOnly(ref), connected, running,
-    sending || stopping || delivery.checking, transcriptRef, setQueued, signOut, isCurrentConnection)
+    sending || stopping || delivery.checking || approvalSaving, transcriptRef, setQueued, signOut, isCurrentConnection, detailsOpen)
   const latestID = turns.at(-1)?.id
   // A new receipt can precede the transcript. Never cancel the previous
   // turn, an unrelated live writer or a queued follow-up.
@@ -1025,7 +1028,34 @@ function ConversationScreen({ scope }: { scope: string }) {
   const runningTurnID = awaitingTurn
     ? cancelTarget(running && activeTurn === receiptID && activeTurn !== latestID, activeTurn)
     : cancelTarget(running, latestID) ?? cancelTarget(running, activeTurn)
-  const policy: Record<string, string> = { default: '默认策略', native: '沿用原会话', interactive: '交互审批', bypass: '跳过审批', 'no-tools': '禁用工具' }
+  const policy: Record<string, string> = { default: '默认策略', native: '由原生 CLI 决定', interactive: '交互审批', bypass: 'Full · 跳过审批', 'no-tools': '禁用工具' }
+
+  function editApproval() {
+    const id = session?.managed_id
+    if (!id || !approval || !canEditApproval) return
+    const expected = approval
+    async function save(mode: 'interactive' | 'default') {
+      if (!id || !isCurrentConnection()) return
+      setApprovalSaving(true)
+      try {
+        await api.setApproval(gateway, token, ref, id, expected, mode)
+      } catch (caught) {
+        if (!isCurrentConnection()) return
+        if (caught instanceof ApiError && caught.status === 401) void signOut()
+        else Alert.alert('未能修改权限', errorMessage(caught))
+      } finally {
+        clearSnapshot()
+        setApprovalSaving(false)
+      }
+    }
+    Alert.alert('会话权限', '仅对本会话后续轮次生效。恢复默认会清除显式设置。开启 Full 请在执行机上操作。', [
+      ...(approvalOptions?.includes('default') && approval !== 'default' && approval !== 'native'
+        ? [{ text: '恢复默认', onPress: () => void save('default') }] : []),
+      ...(approvalOptions?.includes('interactive') && approval !== 'interactive'
+        ? [{ text: '交互审批', onPress: () => void save('interactive') }] : []),
+      { text: '取消', style: 'cancel' },
+    ])
+  }
 
   async function command(kind: 'cancel' | 'stop', turnID?: string) {
     if (stoppingNow.current) return
@@ -1128,6 +1158,8 @@ function ConversationScreen({ scope }: { scope: string }) {
   const readOnly = !authorizedResults || completionOnly(ref)
   const managed = !readOnly && !!session?.managed_id
   const queuedItems = !readOnly && queued.session === sessionKey ? queued.items : []
+  const canEditApproval = !readOnly && !approvalSaving && !sending && !stopping && !running && !activeTurn && !queuedItems.length &&
+    !!session?.managed_id && !!approval && !!approvalOptions?.length
   const currentTurn = turns.length ? turns[turns.length - 1] : undefined
   const liveTurn = running && currentTurn?.running ? currentTurn : undefined
 
@@ -1231,7 +1263,13 @@ function ConversationScreen({ scope }: { scope: string }) {
               ) : (
                 <View style={{ flex: 1 }} />
               )}
-              <Text style={{ color: c.muted, fontSize: 12 }}>权限 · {session?.managed_id ? policy[approval ?? ''] ?? '未同步' : '原生 CLI 管理'}</Text>
+              <Pressable disabled={!canEditApproval} onPress={editApproval} hitSlop={8}
+                accessibilityRole={canEditApproval ? 'button' : 'text'}>
+                <Text style={{ color: canEditApproval ? c.accent : c.muted, fontSize: 12 }}>
+                  权限 · {approvalSaving ? '保存中…' : session?.managed_id ? policy[approval ?? ''] ?? '未同步' : '原生 CLI 管理'}
+                  {canEditApproval ? ' · 修改' : ''}
+                </Text>
+              </Pressable>
             </View>
             {session && !readOnly ? <SessionAgents session={session} scope={scope} /> : null}
           </View>
@@ -1269,7 +1307,7 @@ function ConversationScreen({ scope }: { scope: string }) {
               keyExtractor={(item) => item.key}
               renderItem={({ item }) => 'readThrough' in item
                 ? <View style={styles.readMarker} />
-                : <TurnRow turn={item} promptRefs={pager.promptRefs}
+                : <TurnRow turn={item} promptRefs={pager.promptRefs} interaction={item.running ? interactionLabel(live) : undefined}
                     loadDetail={canLoad && authorizedResults && view === 'default' ? loadDetail : undefined}
                     result={item.id ? turnResults.get(item.id) : undefined} />}
               ListHeaderComponent={
@@ -1359,7 +1397,7 @@ function ConversationScreen({ scope }: { scope: string }) {
           <MessageQueue items={queuedItems} sending={sending || recovering || delivery.checking} onSteer={steerQueued} onRemove={takeBackQueued} />
         ) : null}
 
-        {managed && running && transcript && <AgentActions events={transcript.events}
+        {managed && running && transcript && <AgentActions actions={requests.items}
           gateway={gateway} token={token} session={ref} />}
         {!readOnly && recovering && <PendingDelivery delivery={delivery} />}
         {!readOnly && (

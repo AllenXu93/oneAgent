@@ -12,6 +12,8 @@ import (
 
 // Action is a CLI request that requires an answer on its owning turn.
 type Action struct {
+	// For a whole-file write Command holds the proposed text, not encoded JSON.
+	Write     *FileWrite       `json:"write,omitempty"`
 	ID        string           `json:"id"`
 	Kind      string           `json:"kind"`
 	Reason    string           `json:"reason,omitempty"`
@@ -19,6 +21,11 @@ type Action struct {
 	CWD       string           `json:"cwd,omitempty"`
 	Decisions []string         `json:"decisions,omitempty"`
 	Questions []ActionQuestion `json:"questions,omitempty"`
+}
+
+type FileWrite struct {
+	Path      string `json:"path"`
+	Overwrite bool   `json:"overwrite"`
 }
 
 type ActionQuestion struct {

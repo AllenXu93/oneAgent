@@ -173,6 +173,15 @@ func Apply(t *Turn, e engine.Event) bool {
 			}
 			return true
 		}
+		if e.Kind == engine.NoticeComputerComplete {
+			notice := Block{Kind: BlockNotice, NoticeKind: e.Kind, Text: e.Text, Time: e.Time, MessageID: e.MessageID}
+			if b := streamBlock(t, BlockAssistant, e.StreamID); b != nil && b.Streaming {
+				*b = notice
+			} else {
+				t.Blocks = append(t.Blocks, &notice)
+			}
+			return true
+		}
 		if e.Kind == engine.NoticeScheduledTask {
 			t.Scheduled = &ScheduledTask{Name: e.Summary, Prompt: e.Text}
 			return true
@@ -267,7 +276,7 @@ func ApplyDelta(t *Turn, e engine.Event) bool {
 func MergeWindowEvent(events []engine.Event, event engine.Event) []engine.Event {
 	kind := engine.NormalizeType(event.Type)
 	delta := kind == engine.TypeAssistantDelta || kind == engine.TypeThinkingDelta
-	if event.StreamID == "" || (!delta && kind != engine.TypeAssistant && kind != engine.TypeThinking) {
+	if event.StreamID == "" || (!delta && kind != engine.TypeAssistant && kind != engine.TypeThinking && event.Kind != engine.NoticeComputerComplete) {
 		return append(events, event)
 	}
 	for i := len(events) - 1; i >= 0; i-- {

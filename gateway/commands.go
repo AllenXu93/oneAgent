@@ -327,3 +327,33 @@ func checkControlRef(ref store.Ref) error {
 func (g *Gateway) machineAllowed(machine string) bool {
 	return len(g.allowed) == 0 || g.allowed[machine]
 }
+
+func (g *Gateway) setApproval(w http.ResponseWriter, r *http.Request) error {
+	ref, err := g.parseControlRef(r)
+	if err != nil {
+		return err
+	}
+	if bound := authOf(r).Token.Machine; bound != "" && bound != ref.Machine {
+		return forbidden("this token can only control machine %s", bound)
+	}
+	var change store.ApprovalChange
+	if err := decode(r, &change); err != nil {
+		return err
+	}
+	if !change.RemoteAllowed() {
+		return forbidden("请在执行机上修改此权限")
+	}
+	row, err := fleet.Get(r.Context(), g.store, ref)
+	if err != nil {
+		return notFound(err)
+	}
+	if change.ManagedID != row.ManagedID {
+		return badRequest("会话已变更，请刷新后重试")
+	}
+	result, err := g.dispatchCommand(r, ref.Machine, store.Command{Kind: "set_approval", Engine: ref.Engine, NativeID: ref.NativeID, ApprovalChange: &change})
+	if err != nil {
+		return err
+	}
+	writeJSON(w, http.StatusOK, gatewayapi.CommandReply[any]{Result: result})
+	return nil
+}

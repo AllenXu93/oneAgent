@@ -225,7 +225,7 @@ func (a *App) loadPreviewHistory(p *sideConversation, reader earlierReader) {
 
 func (a *App) sideConversationView(c *ui.Context, p *sideConversation) {
 	t := c.Theme()
-	s := p.session
+	s := displaySession(p.session, p.detail)
 	title := tree.AgentLabel(s)
 	if title == "" {
 		title = "未命名会话"
@@ -236,7 +236,7 @@ func (a *App) sideConversationView(c *ui.Context, p *sideConversation) {
 			ui.Text(c, title).Grow(1).MinWidth(0).Shrink(1).SingleLine().FontSize(14).FontWeight(600).Tooltip(title)
 			if label := agentStateLabel(s); label != "" {
 				color := statusColor(t, s.Status)
-				if runningStatus(s.Status) {
+				if runningStatus(s.Status) && waitLabel(s) == "" {
 					color = a.colors(c).action
 				}
 				badge(c, label, color, tint(color, .12))
@@ -251,33 +251,17 @@ func (a *App) sideConversationView(c *ui.Context, p *sideConversation) {
 			}
 		})
 		ui.Divider(c)
-		h := a.tabs.searchHit
-		if st := a.assistant; st != nil {
-			h = nil
-			if st.peerKey == s.Key && st.peerTurn != "" {
-				h = &messageHit{key: s.Key, turn: st.peerTurn}
-			}
-		} else if p.revoked {
-			a.tabs.searchHit = nil
-			h = nil
-		}
-		if h != nil && h.key == s.Key && p.detail != nil {
-			if p.anchor != h.turn {
-				p.anchor = h.turn
+		// Only an assistant source targets a specific turn in a read-only pane.
+		if st := a.assistant; st != nil && st.peerKey == s.Key && st.peerTurn != "" && p.detail != nil {
+			if p.anchor != st.peerTurn {
+				p.anchor = st.peerTurn
 				p.matchShown = false
 			}
 			if !p.matchShown {
-				// The live side pane has a bounded tail. Anchor once so subsequent
-				// deltas don't move the reader. Older hits keep their excerpt.
-				if i := slices.IndexFunc(p.detail.Turns, func(turn *model.Turn) bool { return h.turn != "" && turn.ID == h.turn }); i >= 0 {
+				if i := slices.IndexFunc(p.detail.Turns, func(turn *model.Turn) bool { return turn.ID == p.anchor }); i >= 0 {
 					p.list.FollowEnd = false
 					p.list.ScrollTo(i, ui.Start)
 					p.matchShown = true
-				} else if a.assistant == nil {
-					ui.Column(c).FillWidth().Padding(10, 16).Gap(4).Background(t.SurfaceHover).Children(func() {
-						ui.Text(c, "匹配消息").FontSize(11).TextColor(t.TextMuted)
-						messageExcerpt(c, *h, a.colors(c).action)
-					})
 				}
 			}
 		} else {

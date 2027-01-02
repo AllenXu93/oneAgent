@@ -33,6 +33,7 @@ const (
 // App is the window's state.
 type App struct {
 	tabs        sessionTabs
+	tracePane   *sessionTrace
 	btw         *btwQuestion
 	reviews     reviewState
 	src         source.Source
@@ -244,6 +245,9 @@ type App struct {
 	pendingRevision           uint64
 	queueReadKey              string
 	approvalKey, approvalMode string
+	approvalManaged           string
+	approvalOptions           []string
+	approvalEdit              *approvalEditor
 	queueReadID               uint64
 	// echo is a message the composer just sent that the transcript has not
 	// received yet. It is drawn as the user's own bubble with a sending mark,

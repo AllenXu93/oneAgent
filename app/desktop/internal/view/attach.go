@@ -416,62 +416,6 @@ func (a *App) attachmentRowFor(c *ui.Context, list *[]string, imgScroll, fileScr
 	}
 }
 
-func (a *App) pasteImageButton(c *ui.Context) {
-	a.pasteImageButtonWith(c, func() {
-		if !a.takePasteInto(&a.attachments, &a.sendErr) {
-			a.receipt = "剪贴板里没有图片或文件"
-		}
-	})
-}
-
-func (a *App) pasteImageButtonFor(c *ui.Context, nc *newChatState) {
-	a.pasteImageButtonWith(c, func() {
-		if !a.takePasteInto(&nc.Attachments, &nc.Err) {
-			nc.Err = "剪贴板里没有图片或文件"
-		}
-	})
-}
-
-func (a *App) pasteImageButtonWith(c *ui.Context, run func()) {
-	t := c.Theme()
-	btn := ui.Row(c).Width(26).Height(26).Radius(13).
-		Justify(ui.Center).AlignItems(ui.Center).
-		Tooltip("粘贴剪贴板图片或文件 (⌘V)")
-	if btn.Hovered() {
-		btn.Background(t.SurfaceHover)
-	}
-	btn.Children(func() {
-		color := t.TextMuted
-		if btn.Hovered() {
-			color = t.Text
-		}
-		ui.Icon(c, imageMark).Size(14, 14).TextColor(color)
-	})
-	if btn.Clicked() {
-		run()
-	}
-}
-
-func (a *App) attachButtonFor(c *ui.Context, nc *newChatState) {
-	t := c.Theme()
-	btn := ui.Row(c).Width(26).Height(26).Radius(13).
-		Justify(ui.Center).AlignItems(ui.Center).
-		Tooltip("添加附件：选择文件、拖入窗口或粘贴")
-	if btn.Hovered() {
-		btn.Background(t.SurfaceHover)
-	}
-	btn.Children(func() {
-		color := t.TextMuted
-		if btn.Hovered() {
-			color = t.Text
-		}
-		ui.Icon(c, plusMark).Size(14, 14).TextColor(color)
-	})
-	if btn.Clicked() {
-		a.pickAttachmentsForNewChat(nc)
-	}
-}
-
 // splitAttachments sends pictures to the engine's image input and names every
 // other file in the prompt.
 func splitAttachments(paths []string) (images, files []string) {

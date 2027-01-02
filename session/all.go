@@ -12,6 +12,20 @@ import (
 	"github.com/AllenXu93/oneAgent/store"
 )
 
+// StatusReason projects the active turn's waits into the existing list and
+// replication field. Terminal reasons remain owned by the session lifecycle.
+func (s *Session) StatusReason() string {
+	if s.Status != StatusInProgress || s.Active == nil || len(s.Active.PendingActions) == 0 {
+		return s.IncompleteReason
+	}
+	for _, kind := range s.Active.PendingActions {
+		if kind != "input" {
+			return store.ReasonApprovalRequired
+		}
+	}
+	return store.ReasonInputRequired
+}
+
 // ListOptions selects rows of a merged session list.
 type ListOptions struct {
 	// Limit is the most rows to return; zero means all of them.
@@ -216,7 +230,7 @@ func mergeManaged(rows []store.Session, managed []Session, machine string) []sto
 		// A native transcript may report a subdirectory visited by the CLI.
 		// Controls and linked sessions must use the managed execution directory.
 		row.CWD = firstOf(s.CWD, row.CWD)
-		row.ApplyManagedStatus(s.Status, s.IncompleteReason, s.Updated, time.Now())
+		row.ApplyManagedStatus(s.Status, s.StatusReason(), s.Updated, time.Now())
 		// Either side can have put it away; only clearing both brings it back.
 		row.Archived = row.Archived || s.Archived
 		// A name someone chose wins. Otherwise the native transcript's title is
@@ -262,7 +276,7 @@ func rowOf(s Session, machine string) store.Session {
 		Ref: store.Ref{Machine: machine, Engine: s.Engine, NativeID: s.NativeID},
 		CWD: s.CWD, Workspace: s.Workspace, Title: firstOf(s.Name, s.Title), CustomTitle: s.Name, Updated: s.Updated,
 		Model: firstOf(s.Model, s.ModelUsed), Effort: firstOf(s.Effort, s.EffortUsed),
-		ManagedID: s.ID, Status: s.Status, IncompleteReason: s.IncompleteReason,
+		ManagedID: s.ID, Status: s.Status, IncompleteReason: s.StatusReason(),
 		Archived: s.Archived, Labels: s.Labels,
 	}
 	row.Address = row.Ref.String()

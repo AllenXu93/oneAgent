@@ -19,6 +19,9 @@ func (a *App) View(c *ui.Context) {
 		// with go posted since the last frame, so this one reads it.
 		a.drainMain()
 	}
+	if a.tracePane != nil && !a.traceCurrent(a.tracePane) {
+		a.closeTrace()
+	}
 	if p := a.suggestion; p != nil && !a.suggestionEligible(p.key) {
 		a.dismissSuggestion()
 	}
@@ -177,6 +180,9 @@ func (a *App) sidebarTitleBar(c *ui.Context, expanded bool, toggle func()) {
 	}
 	ui.Row(c).FillWidth().Height(max(34, bar.Height)).Padding(0, 0, 0, bar.Left+8).
 		AlignItems(ui.Center).DragWindow().Children(func() {
+		if expanded {
+			ui.Spacer(c)
+		}
 		btn := ui.ButtonBase(c).Margin(0, 10, 0, 0).Role(ui.RoleButton).Label(label).Tooltip(label).Size(28, 26).
 			Radius(7)
 		if btn.Hovered() {
@@ -185,13 +191,10 @@ func (a *App) sidebarTitleBar(c *ui.Context, expanded bool, toggle func()) {
 		btn.Children(func() {
 			ui.Icon(c, sidebarMark).Size(17, 17).TextColor(t.TextMuted)
 		})
-		if a.tabsAvailable() && len(a.tabs.keys) < 2 {
+		if !expanded && a.tabsAvailable() {
 			ui.Spacer(c)
-			if a.headerGlyph(c, plusMark, "打开新标签页", t.TextMuted, false).Tooltip("新标签页 · Cmd/Ctrl + T").Clicked() {
-				a.chooseSessionFor(switchNewTab)
-			}
-			if a.headerGlyph(c, splitAgentMark, "选择分屏会话", t.TextMuted, false).Tooltip("在右侧分屏打开 · Cmd/Ctrl + D").Clicked() {
-				a.chooseSessionFor(switchBeside)
+			if a.headerGlyph(c, searchMark, "搜索会话和消息", t.TextMuted, false).Clicked() {
+				a.startSessionSwitch()
 			}
 			ui.Box(c).Width(9)
 		}
@@ -470,7 +473,9 @@ func (a *App) main(c *ui.Context) {
 					launchMark(c, 0.62, false)
 					ui.Text(c, "欢迎使用 oneAgent").FontSize(22).Bold()
 					ui.Text(c, "选择项目目录和 Agent，发送第一条消息。").TextColor(t.TextMuted).TextAlign(ui.Center)
-					ui.Text(c, a.status).FontSize(11).TextColor(t.TextMuted)
+					if _, notice := sidebarSource(a.status); notice != "" {
+						ui.Text(c, notice).FontSize(11).TextColor(t.TextMuted)
+					}
 				default:
 					a.mark(c)
 					ui.Text(c, "oneAgent").FontSize(22).Bold()
@@ -513,6 +518,8 @@ func (a *App) main(c *ui.Context) {
 		}
 		if a.reviews.overview.NativeID != "" {
 			a.reviewOverview(c)
+		} else if a.tracePane != nil {
+			a.traceView(c, a.tracePane)
 		} else {
 			a.conversation(c)
 			// Prefetch after the transcript has consumed this frame's result

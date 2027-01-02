@@ -151,8 +151,14 @@ export function clock(iso?: string): string {
 
 // statusLabel says how a session ended. "incomplete" alone is too vague, so
 // the reason names the way it stopped; 未完成 is only the fallback.
+export function interactionLabel(session: StatusLike): string | undefined {
+  if (!isRunningStatus(session.status)) return
+  if (session.incomplete_reason === 'approval_required') return '待审批'
+  if (session.incomplete_reason === 'input_required') return '待回答'
+}
+
 export function statusLabel(session: { status: string; incomplete_reason?: string }): string {
-  if (isRunningStatus(session.status)) return '运行中'
+  if (isRunningStatus(session.status)) return interactionLabel(session) ?? '运行中'
   switch (session.status) {
     case 'waiting':
       return '待回答'
@@ -211,7 +217,7 @@ function abandoned(session: StatusLike): boolean {
 }
 
 export function statusTone(session: StatusLike): Tone {
-  if (isRunningStatus(session.status)) return 'run'
+  if (isRunningStatus(session.status)) return interactionLabel(session) ? 'wait' : 'run'
   switch (session.status) {
     case 'held':
     case 'waiting':
@@ -238,14 +244,14 @@ export function isLive(session: { status: string; incomplete_reason?: string }):
   return isRunningStatus(session.status) || session.status === 'held' || needsAnswer(session)
 }
 
-export const listStatuses = ['仅活跃', '运行中', '待处理', '待回答', '已结束', '已完成', '失败'] as const
+export const listStatuses = ['仅活跃', '运行中', '待处理', '待审批', '待回答', '已结束', '已完成', '失败'] as const
 export type ListStatus = typeof listStatuses[number]
 
 /** The list filters use the same status groups as the desktop. */
 export function listStatus(session: StatusLike, now: number): '运行中' | '待处理' | '已结束' | undefined {
   const { status, incomplete_reason: reason, updated_at } = session
-  if (isRunningStatus(status)) return '运行中'
   if (needsAnswer(session)) return '待处理'
+  if (isRunningStatus(status)) return '运行中'
   const age = now - Date.parse((updated_at ?? '').replace(/(\.\d{3})\d+/, '$1'))
   if (['completed', 'done', 'idle', 'cancelled', 'stopped', 'archived'].includes(status) ||
       (status === 'incomplete' && reason !== 'input_required' && age > abandonedAfter)) return '已结束'
@@ -254,15 +260,17 @@ export function listStatus(session: StatusLike, now: number): '运行中' | '待
 }
 
 export function needsAnswer(session: StatusLike): boolean {
-  return session.status === 'waiting' || (session.status === 'incomplete' && session.incomplete_reason === 'input_required')
+  return !!interactionLabel(session) || session.status === 'waiting' || (session.status === 'incomplete' && session.incomplete_reason === 'input_required')
 }
 
 export function listStatusMatches(session: StatusLike, choice: ListStatus, now: number): boolean {
   switch (choice) {
     case '仅活跃':
       return isLive(session)
+    case '待审批':
+      return interactionLabel(session) === '待审批'
     case '待回答':
-      return needsAnswer(session)
+      return needsAnswer(session) && interactionLabel(session) !== '待审批'
     case '已完成':
     case '失败':
       return statusLabel(session) === choice

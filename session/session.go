@@ -107,8 +107,10 @@ const (
 
 // ActiveTurn is a turn that a worker has taken from the queue.
 type ActiveTurn struct {
-	N  int    `json:"n"`
-	ID string `json:"id,omitempty"`
+	// Only request IDs and kinds belong in list metadata, never action payloads.
+	PendingActions map[string]string `json:"pending_actions,omitempty"`
+	N              int               `json:"n"`
+	ID             string            `json:"id,omitempty"`
 	// Kind is the job's kind, saved so a takeover worker knows whether this turn runs a
 	// message or compacts the session.
 	Kind string `json:"kind,omitempty"`

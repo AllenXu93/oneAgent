@@ -163,7 +163,7 @@ export const SessionRow = memo(function SessionRow({
           disabled={forcedOpen}
           accessibilityRole="button"
           accessibilityState={{ expanded, disabled: forcedOpen }}
-          accessibilityLabel={`${expanded ? '收起' : '展开'} ${name} 的子 Agent，${childCount} 个${hiddenWaiting ? '，有子 Agent 待回答' : ''}${hiddenRunning ? '，有子 Agent 运行中' : ''}`}
+          accessibilityLabel={`${expanded ? '收起' : '展开'} ${name} 的子 Agent，${childCount} 个${hiddenWaiting ? '，有子 Agent 待处理' : ''}${hiddenRunning ? '，有子 Agent 运行中' : ''}`}
           accessibilityHint={forcedOpen ? '已展开以显示匹配或置顶的会话' : undefined}
           style={styles.disclosure}
         >
@@ -184,7 +184,9 @@ export const SessionRow = memo(function SessionRow({
         <View style={[styles.status, !compact && styles.largeStatus]}>
           {tone === 'run'
             ? <ActivityIndicator size="small" color={c.running} style={styles.running} />
-            : tone === 'wait' || tone === 'fail' ? <StatusDot size={9} tone={tone} c={c} /> : null}
+            : tone === 'wait' && session.status === 'in_progress'
+              ? <Text numberOfLines={1} style={{ fontSize: 11, fontWeight: '600', color: c.warning }}>{state}</Text>
+              : tone === 'wait' || tone === 'fail' ? <StatusDot size={9} tone={tone} c={c} /> : null}
         </View>
         <Text style={[styles.time, { color: c.muted }]} numberOfLines={1}>{updated}</Text>
       </Pressable>
@@ -209,7 +211,7 @@ export function BranchRow({
       disabled={row.forcedOpen}
       accessibilityRole="button"
       accessibilityState={{ expanded: open, disabled: row.forcedOpen }}
-      accessibilityLabel={`${row.project ? '项目' : row.workspace ? '工作空间' : '目录'} ${row.name}${row.hiddenWaiting ? '，有会话待回答' : ''}${row.hiddenRunning ? '，有会话运行中' : ''}`}
+      accessibilityLabel={`${row.project ? '项目' : row.workspace ? '工作空间' : '目录'} ${row.name}${row.hiddenWaiting ? '，有会话待处理' : ''}${row.hiddenRunning ? '，有会话运行中' : ''}`}
       accessibilityHint={row.forcedOpen ? '已展开以显示匹配或置顶的会话' : row.path}
       style={({ pressed }) => [
         styles.branch,

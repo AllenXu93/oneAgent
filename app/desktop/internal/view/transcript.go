@@ -189,6 +189,8 @@ func (a *App) trace(c *ui.Context, v transcriptView, t *model.Turn, running bool
 	}
 	row.Children(func() {
 		switch {
+		case turnWait(v.detail, t) != "":
+			ui.Text(c, turnWait(v.detail, t)).FontSize(11.5).TextColor(tm.Warning)
 		case running && len(t.Blocks) > 0 && t.Blocks[len(t.Blocks)-1].Kind == model.BlockWriterWait:
 			wait := t.Blocks[len(t.Blocks)-1].Text
 			if strings.HasPrefix(wait, "已加入 Codex 队列，") {
@@ -348,6 +350,8 @@ func stepsLabel(hidden []*model.Block) string {
 
 func stepKindLabel(kind string) string {
 	switch kind {
+	case engine.ToolKindComputer:
+		return "电脑操作"
 	case model.ToolShell:
 		return "运行了命令"
 	case model.ToolRead:
@@ -378,6 +382,11 @@ func (a *App) stepRow(c *ui.Context, v transcriptView, b *model.Block) {
 		}
 		row.Children(func() {
 			mark, label, text, color := stepFace(tm, b)
+			if b.Tool != nil && b.Tool.Status == "pending" {
+				if wait := turnWait(v.detail, v.turn); wait != "" {
+					label = wait
+				}
+			}
 			if mark != nil {
 				ui.Icon(c, mark).Size(12, 12).TextColor(tm.TextMuted)
 			}
@@ -422,6 +431,9 @@ func stepFace(tm *ui.Theme, b *model.Block) (*ui.SVG, string, string, ui.Color) 
 	case model.BlockAssistant:
 		return dotMark, "回复", oneLine(b.Text, 80), tm.TextMuted
 	case model.BlockNotice:
+		if b.NoticeKind == engine.NoticeComputerComplete {
+			return computerMark, "已完成", oneLine(b.Text, 80), tm.TextMuted
+		}
 		return dotMark, "提示", oneLine(b.Text, 80), tm.TextMuted
 	}
 	return dotMark, "", "", tm.TextMuted
@@ -429,6 +441,8 @@ func stepFace(tm *ui.Theme, b *model.Block) (*ui.SVG, string, string, ui.Color) 
 
 func stepKindFace(kind string) (*ui.SVG, string) {
 	switch kind {
+	case engine.ToolKindComputer:
+		return computerMark, "电脑操作"
 	case model.ToolShell:
 		return terminalMark, "已运行"
 	case model.ToolRead:
@@ -500,6 +514,9 @@ func intermediateBlocks(t *model.Turn) []*model.Block {
 		case model.BlockUser, model.BlockError, model.BlockCompact, model.BlockWatch, model.BlockWriterWait:
 			continue
 		case model.BlockNotice:
+			if b.Action != nil {
+				continue // The composer owns approval prompts and resolutions.
+			}
 			// Codex queues record this status transition as an untyped notice.
 			if b.Text == "Codex 已在原会话开始执行。" {
 				continue

@@ -911,14 +911,17 @@ func (a *App) linkedCreateFormView(c *ui.Context) {
 		return
 	}
 	t := c.Theme()
-	submit, placeholder := "创建并发送", "写下新对话的第一条消息"
+	title, submit, placeholder := "新建关联对话", "创建并发送", "写下新对话的第一条消息"
+	if form.handoff {
+		title, placeholder = "交接任务", "说明当前进展和下一步"
+	}
 	if form.recipient != "" {
-		submit, placeholder = "发送交接说明", "说明当前进展和下一步"
+		submit = "发送交接说明"
 	}
 	ui.Column(c).FillWidth().MaxWidth(a.chatWidth()).AlignSelf(ui.Center).
 		Padding(12, 16).Gap(10).Radius(10).Border(1, t.Border).Background(t.Surface).Children(func() {
 		ui.Row(c).FillWidth().AlignItems(ui.Center).Children(func() {
-			ui.Text(c, "关联对话").FontSize(13).FontWeight(650)
+			ui.Text(c, title).FontSize(13).FontWeight(650)
 			ui.Spacer(c)
 			if iconAction(c, xMark, "关闭", "关闭关联对话面板").Disabled(a.reviews.busy).Clicked() {
 				a.reviews.create = nil
@@ -952,7 +955,9 @@ func (a *App) linkedCreateFormView(c *ui.Context) {
 			return
 		}
 		ui.Row(c).FillWidth().Wrap().Gap(8).AlignItems(ui.Center).Children(func() {
-			a.handoffRecipientPicker(c, form)
+			if form.handoff {
+				a.handoffRecipientPicker(c, form)
+			}
 			if form.recipient == "" {
 				a.linkedEnvironmentPicker(c, form)
 			}
@@ -968,8 +973,8 @@ func (a *App) linkedCreateFormView(c *ui.Context) {
 			}
 		}
 
-		input := ui.TextArea(c, &form.draft).Lines(2, 6).Placeholder(placeholder).FillWidth()
-		markdownButton := a.markdownTools(c, input, &form.draft)
+		input := ui.TextArea(c, &form.draft).Lines(2, 6).Placeholder(placeholder).FillWidth().Padding(composerTextPad)
+		a.markdownInput(c, input, &form.draft)
 
 		if form.err != "" {
 			ui.Text(c, form.err).FontSize(11).TextColor(t.Danger).SingleLine().Tooltip(form.err)
@@ -982,7 +987,6 @@ func (a *App) linkedCreateFormView(c *ui.Context) {
 		}
 
 		ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
-			markdownButton()
 			if ui.Button(c, "带入这轮任务").Disabled(form.scanning).Clicked() {
 				if prompt, _ := a.sourceLastUserTurn(form.source); prompt != "" {
 					form.draft = prompt

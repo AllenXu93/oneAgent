@@ -10,21 +10,31 @@ import (
 // StepGroup describes consecutive execution blocks. [From, To) indexes the
 // original turn, so opening one group never expands another group's output.
 type StepGroup struct {
-	From       int            `json:"from"`
-	To         int            `json:"to"`
-	Tools      int            `json:"tools"`
-	Thinking   int            `json:"thinking"`
-	Kinds      map[string]int `json:"kinds,omitempty"`
-	Pending    int            `json:"pending,omitempty"`
-	Failed     int            `json:"failed,omitempty"`
-	DurationMS int64          `json:"duration_ms,omitempty"`
+	From          int            `json:"from"`
+	To            int            `json:"to"`
+	Tools         int            `json:"tools"`
+	Thinking      int            `json:"thinking"`
+	Kinds         map[string]int `json:"kinds,omitempty"`
+	Pending       int            `json:"pending,omitempty"`
+	Failed        int            `json:"failed,omitempty"`
+	ComputerTitle string         `json:"computer_title,omitempty"`
+	DurationMS    int64          `json:"duration_ms,omitempty"`
+}
+
+func executionStep(b *Block) bool {
+	return b.Kind == BlockTool || b.Kind == BlockThinking ||
+		b.Kind == BlockNotice && b.NoticeKind == engine.NoticeComputerComplete
 }
 
 func Group(blocks []*Block, start int) (*StepGroup, time.Time) {
+	return groupForDriver(blocks, start, "")
+}
+
+func groupForDriver(blocks []*Block, start int, driver string) (*StepGroup, time.Time) {
 	g := &StepGroup{From: start, To: start, Kinds: map[string]int{}}
 	var first, last time.Time
 	for _, b := range blocks[start:] {
-		if b.Kind != BlockThinking && b.Kind != BlockTool {
+		if !executionStep(b) {
 			break
 		}
 		g.To++
@@ -42,11 +52,23 @@ func Group(blocks []*Block, start int) (*StepGroup, time.Time) {
 			g.Thinking++
 			continue
 		}
+		if b.Kind == BlockNotice {
+			// Completion is a caption, not another tool invocation.
+			g.ComputerTitle = b.Text
+			continue
+		}
 		g.Tools++
 		if t := b.Tool; t != nil {
 			kind := t.Kind
 			if kind == "" {
 				kind = "other"
+			}
+			// Count Code Mode alongside commands for display only. Its raw
+			// tool kind distinguishes wrappers from direct shell calls.
+			if kind == ToolOther {
+				if command, _ := engine.CommandActivity(driver, t.Name); command {
+					kind = ToolShell
+				}
 			}
 			g.Kinds[kind]++
 			switch t.Status {
@@ -80,8 +102,8 @@ func ConversationPage(turns []*Turn, driver string, legacy bool) []TurnView {
 		}
 		for j := 0; j < len(t.Blocks); {
 			b := t.Blocks[j]
-			if b.Kind == BlockTool || b.Kind == BlockThinking {
-				group, at := Group(t.Blocks, j)
+			if executionStep(b) {
+				group, at := groupForDriver(t.Blocks, j, driver)
 				row.Blocks = append(row.Blocks, &Block{Kind: BlockSteps, Time: at, Steps: group})
 				j = group.To
 				continue

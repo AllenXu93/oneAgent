@@ -2561,7 +2561,7 @@ func TestSidebarToggleRestoresNavigation(t *testing.T) {
 	window := ui.NewTester(app.View, 1200, 800)
 	window.SetTitleBar(ui.TitleBar{Height: 30, Left: 76})
 	expanded, ok := window.Find("收起侧边栏")
-	if !ok || expanded.X < 76 || !window.HasText("新建对话") {
+	if !ok || expanded.X+expanded.W < app.sidebarWidth-16 || expanded.X+expanded.W > app.sidebarWidth || !window.HasText("新建对话") {
 		t.Fatalf("expanded sidebar missing or blocked by window controls: %v", window.Texts())
 	}
 	body, hasBody := window.Find("长上下文按档计价")
@@ -2584,8 +2584,8 @@ func TestSidebarToggleRestoresNavigation(t *testing.T) {
 		t.Fatal("sidebar did not collapse")
 	}
 	collapsed, ok := window.Find("展开侧边栏")
-	if !ok || collapsed != expanded {
-		t.Fatalf("toggle moved from %+v to %+v", expanded, collapsed)
+	if !ok || collapsed.X < 76 || collapsed.X > 92 || collapsed.Y != expanded.Y {
+		t.Fatalf("unexpected toggle placement from %+v to %+v", expanded, collapsed)
 	}
 	if err := window.Click("展开侧边栏"); err != nil {
 		t.Fatal(err)

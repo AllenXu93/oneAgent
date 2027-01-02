@@ -28,9 +28,11 @@ func TestMarkdownComposerEditAndSend(t *testing.T) {
 	if a.draft != "中文🌲" {
 		t.Fatalf("undo: %q", a.draft)
 	}
-	clickAccess(t, w, "Markdown 格式")
+	if _, ok := w.Access("Markdown 格式"); ok {
+		t.Fatal("unexpected Markdown toolbar")
+	}
 	w.Key(ui.Cmd, ui.KeyA)
-	clickAccess(t, w, "加粗")
+	w.Key(ui.Cmd, ui.KeyB)
 	if a.draft != "**中文🌲**" {
 		t.Fatalf("bold selection: %q", a.draft)
 	}
@@ -63,17 +65,12 @@ func TestMarkdownComposerNewChat(t *testing.T) {
 	a.openNewChat(t.TempDir())
 	w := ui.NewTester(a.View, 980, 710)
 	w.Frame()
-	clickAccess(t, w, "Markdown 格式")
-	w.Type("说明")
-	w.Key(ui.Cmd, ui.KeyA)
-	clickAccess(t, w, "链接")
-	w.Type("https://example.org")
+	if _, ok := w.Access("Markdown 格式"); ok {
+		t.Fatal("unexpected Markdown toolbar")
+	}
+	w.Type("[说明](https://example.org)")
 	if a.newChat.Draft != "[说明](https://example.org)" {
 		t.Fatal(a.newChat.Draft)
-	}
-	clickAccess(t, w, "Markdown 格式")
-	if w.HasText("加粗") || a.newChat.Draft != "[说明](https://example.org)" {
-		t.Fatal("closing toolbar changed draft")
 	}
 }
 
@@ -91,29 +88,5 @@ func TestMarkdownComposerUserOnly(t *testing.T) {
 	w.Frame()
 	if !w.HasText("首行\n次行") || !w.HasText("echo ok") || w.HasText("```sh") || !w.HasText("reply continues") {
 		t.Fatal(w.Texts())
-	}
-}
-
-func TestMarkdownComposerCodeAndStrike(t *testing.T) {
-	a := New(newFakeSource(t))
-	w := ui.NewTester(a.View, 1100, 700)
-	focusComposer(t, a, w)
-	clickAccess(t, w, "Markdown 格式")
-	for _, tc := range []struct{ label, raw, want string }{
-		{"删除线", "中文", "~~中文~~"},
-		{"行内代码", "a`b", "``a`b``"},
-		{"代码块", "a```b", "````\na```b\n````"},
-	} {
-		w.Key(ui.Cmd, ui.KeyA)
-		w.Type(tc.raw)
-		w.Key(ui.Cmd, ui.KeyA)
-		clickAccess(t, w, tc.label)
-		if a.draft != tc.want {
-			t.Fatalf("%s: %q", tc.label, a.draft)
-		}
-		clickAccess(t, w, tc.label)
-		if a.draft != tc.raw {
-			t.Fatalf("toggle %s: %q", tc.label, a.draft)
-		}
 	}
 }

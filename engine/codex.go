@@ -327,6 +327,7 @@ func (t *codexTurn) handle(n codexNotification) {
 			SavedPath        string          `json:"savedPath"`
 			Tool             string          `json:"tool"`
 			Server           string          `json:"server"`
+			Namespace        string          `json:"namespace"`
 			Success          *bool           `json:"success"`
 		} `json:"item"`
 		Turn struct {
@@ -374,7 +375,15 @@ func (t *codexTurn) handle(n codexNotification) {
 	case "item/started":
 		switch p.Item.Type {
 		case "mcpToolCall", "dynamicToolCall":
-			t.emit(n, toolUseFor(codexDriver{}, p.Item.Tool, p.Item.ID, p.Item.Arguments))
+			event := toolUseFor(codexDriver{}, p.Item.Tool, p.Item.ID, p.Item.Arguments)
+			namespace := p.Item.Server
+			if namespace == "" {
+				namespace = p.Item.Namespace
+			}
+			if title, ok := codex.ComputerActivity(namespace, p.Item.Tool, event.Input); ok {
+				event.Kind, event.Summary = ToolKindComputer, title
+			}
+			t.emit(n, event)
 		}
 		if p.Item.Type == "commandExecution" {
 			input, _ := json.Marshal(map[string]string{"command": p.Item.Command})
@@ -384,6 +393,10 @@ func (t *codexTurn) handle(n codexNotification) {
 		switch p.Item.Type {
 		case "agentMessage":
 			if strings.TrimSpace(p.Item.Text) != "" {
+				if title, ok := codex.BrowserCompletion(p.Item.Text); ok {
+					t.emit(n, Event{Type: TypeNotice, Kind: NoticeComputerComplete, Text: title, StreamID: codexStream(p.Item.ID)})
+					break
+				}
 				t.reply = p.Item.Text
 				event := Event{Type: TypeAssistant, Text: p.Item.Text, StreamID: codexStream(p.Item.ID)}
 				if p.Item.Phase == "final_answer" {

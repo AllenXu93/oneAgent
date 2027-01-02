@@ -333,7 +333,7 @@ $ oneagent session read --chat --limit 2 5b3bfe0b974a78a5b1ded047
 
 ### 切换模型和思考强度
 
-`oneagent new --engine codex --approval interactive "检查改动"` 创建可交互审批的会话。`oneagent session set --approval interactive S` 修改本机空闲托管会话。可选值为 `default`、`interactive`、`no-tools`、`bypass`。`default` 清除显式覆盖，原生续聊沿用引擎策略。`bypass` 请求跳过权限检查，仅限可信的本机任务。详见[会话权限](session-agent-actions.md)。
+`oneagent new --engine codex --approval interactive "检查改动"` 创建可交互审批的会话。`oneagent session set --approval interactive S` 修改本机空闲托管会话。可选值为 `default`、`interactive`、`no-tools`、`bypass`。`default` 清除显式覆盖，原生续聊沿用引擎策略。`bypass` 请求跳过权限检查，仅限可信的本机任务。桌面端点输入框左下角「＋」旁的当前权限，手机端点会话标题 → 权限 → 修改。开启 Full 仅限执行机桌面或本机 CLI。详见[会话权限](session-agent-actions.md)。
 
 `session set` 从下一轮起生效，不发消息。`session send --model M --effort E` 从这条消息起生效。
 

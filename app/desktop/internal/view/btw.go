@@ -273,9 +273,8 @@ func (a *App) btwPane(c *ui.Context, p *btwQuestion) {
 					}
 					return false
 				})
-				markdownButton := a.markdownTools(c, input, &p.draft)
+
 				ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
-					markdownButton()
 					ui.Icon(c, branchMark).Size(13, 13).TextColor(t.TextMuted)
 					ui.Text(c, "独立分支").FontSize(11.5).TextColor(t.TextMuted)
 					ui.Spacer(c)

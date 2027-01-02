@@ -202,7 +202,7 @@ function containsPin(node: TreeNode): boolean {
 }
 
 function containsRunning(node: TreeNode): boolean {
-  return !!(node.session && isRunningStatus(node.session.status)) || node.children.some(containsRunning)
+  return !!(node.session && isRunningStatus(node.session.status) && !needsAnswer(node.session)) || node.children.some(containsRunning)
 }
 
 function containsQuestion(node: TreeNode): boolean {

@@ -88,7 +88,7 @@ func ProjectWith(events []engine.Event, view View, pending []engine.Event) ([]en
 			if summary == "" {
 				summary = engine.Summary(e.Tool, e.Input)
 			}
-			shown := engine.Event{Time: e.Time, Turn: e.Turn, TurnID: e.TurnID, Position: e.Position, TurnOrder: e.TurnOrder, TurnStarted: e.TurnStarted, MessageID: e.MessageID, Type: ToolEvent, Tool: e.Tool, CallID: e.CallID, Summary: summary, Text: ToolPending}
+			shown := engine.Event{Time: e.Time, Turn: e.Turn, TurnID: e.TurnID, Position: e.Position, TurnOrder: e.TurnOrder, TurnStarted: e.TurnStarted, MessageID: e.MessageID, Type: ToolEvent, Kind: e.Kind, Tool: e.Tool, CallID: e.CallID, Summary: summary, Text: ToolPending}
 			c := &call{event: shown, index: len(out)}
 			order = append(order, c)
 			if e.CallID != "" {
@@ -130,7 +130,7 @@ func ProjectWith(events []engine.Event, view View, pending []engine.Event) ([]en
 				if done.Tool == "" {
 					done.Tool = c.event.Tool
 				}
-				done.Summary = c.event.Summary
+				done.Summary, done.Kind = c.event.Summary, c.event.Kind
 			}
 			out = append(out, done)
 		}

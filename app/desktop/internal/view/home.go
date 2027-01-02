@@ -199,7 +199,7 @@ func wantsAttention(s model.Session, now time.Time) bool {
 	if s.Status == "" || quietStatus(s.Status, s.IncompleteReason, s.Updated, now) {
 		return false
 	}
-	return s.Status == "waiting" || s.IncompleteReason == "input_required" || now.Sub(s.Updated) <= attentionFor
+	return waitLabel(s) != "" || s.Status == "waiting" || s.IncompleteReason == "input_required" || now.Sub(s.Updated) <= attentionFor
 }
 
 // homeGroups partitions the timeline by date and folds rows older than a month.
