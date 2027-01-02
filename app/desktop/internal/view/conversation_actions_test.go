@@ -228,10 +228,17 @@ func TestExplicitConversationActionsKeepCreateAndHandoffDistinct(t *testing.T) {
 	if view.HasText("交接任务") || !view.HasText("交接") {
 		t.Fatal("conversation actions should be inside the composer menu")
 	}
-	if err := view.Click("＋ 新建关联对话"); err != nil {
+	if view.HasText("＋ 新建关联对话") || view.HasText("新建关联对话") {
+		t.Fatal("linked creation should only appear inside the handoff menu")
+	}
+	if err := view.Click("交接"); err != nil {
 		t.Fatal(err)
 	}
-	if form := app.reviews.create; form == nil || form.handoff || form.recipient != "" {
+	view.Frame()
+	if err := view.Click("新建关联对话"); err != nil {
+		t.Fatal(err)
+	}
+	if form := app.reviews.create; form == nil || form.handoff || form.recipient != "" || form.draft != "" {
 		t.Fatalf("create form = %+v", form)
 	}
 	app.reviews.create = nil

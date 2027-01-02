@@ -21,15 +21,16 @@ const (
 )
 
 type sessionTabs struct {
-	keys      []string
-	index     map[string]int
-	rev       uint64
-	right     string
-	target    sessionTarget
-	reveal    string
-	preview   *sideConversation
-	searchHit *messageHit // selected excerpt only, never the entire results slice
-	ratio     float32
+	keys        []string
+	index       map[string]int
+	rev         uint64
+	right       string
+	target      sessionTarget
+	searchInTab bool // ordinary search defaults to side-by-side when space permits
+	reveal      string
+	preview     *sideConversation
+	searchHit   *messageHit // selected excerpt only, never the entire results slice
+	ratio       float32
 	// Width assigned during the current frame, shared by the header and composer.
 	mainWidth     float32
 	foldedSidebar bool
@@ -62,6 +63,7 @@ func (a *App) listedSession(key string) (model.Session, bool) {
 
 func (a *App) chooseSessionFor(target sessionTarget) {
 	a.tabs.target = target
+	a.tabs.searchInTab = false
 	a.stopMessageSearch()
 	a.includeMessages = false
 	a.switchList = ui.ListState{}
@@ -76,6 +78,10 @@ func (a *App) chooseSessionFor(target sessionTarget) {
 }
 
 func (a *App) openTab(key string, target sessionTarget) bool {
+	return a.openTabAt(key, target, nil)
+}
+
+func (a *App) openTabAt(key string, target sessionTarget, hit *messageHit) bool {
 	if _, ok := a.tabSession(key); !ok || !a.tabsAvailable() || key == a.selected {
 		return false
 	}
@@ -97,7 +103,7 @@ func (a *App) openTab(key string, target sessionTarget) bool {
 		// opened later can still suspend the pair as usual.
 		a.closeTurnResult()
 		a.filePane = nil
-		t.searchHit = nil
+		t.searchHit = hit
 		if t.preview != nil {
 			t.preview.matchShown = false
 		}
@@ -107,6 +113,8 @@ func (a *App) openTab(key string, target sessionTarget) bool {
 			t.foldedSidebar = true
 			a.sidebarCollapsed = true
 		}
+	} else if hit != nil {
+		a.openMessageHit(*hit)
 	} else {
 		a.openSession(key)
 	}

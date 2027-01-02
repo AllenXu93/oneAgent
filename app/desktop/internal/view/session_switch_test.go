@@ -243,3 +243,78 @@ func TestLargeActivityListBuildsOnlyVisibleRows(t *testing.T) {
 		t.Fatal("new filter did not restore first row")
 	}
 }
+
+func TestSidebarSearchDestination(t *testing.T) {
+	f := newFakeSource(t)
+	peer := f.rows[1]
+	f.events[peer.Key] = []engine.Event{{Type: engine.TypeUser, Time: peer.Updated, Text: "完整消息检索", TurnID: "question"}}
+	a := New(&messageSearchSource{fakeSource: f})
+	a.status = "本机 · macbook · 网关"
+	w := ui.NewTester(a.View, 1200, 800)
+	w.Frame()
+	if w.HasText(a.status) {
+		t.Fatal("raw source line should not be visible")
+	}
+	for _, label := range []string{"打开新标签页", "选择分屏会话"} {
+		if _, ok := w.AccessByRole(ui.RoleButton, label); ok {
+			t.Fatal("redundant title action", label)
+		}
+	}
+	clickAccess(t, w, "搜索")
+	w.Frame()
+	w.Type("pagination")
+	w.Frame()
+	if !w.HasText("右侧分屏") || !w.HasText("新标签页") {
+		t.Fatal(w.Texts())
+	}
+	if err := w.Click("新标签页"); err != nil {
+		t.Fatal(err)
+	}
+	w.Frame()
+	if !a.tabs.searchInTab || a.pickQuery != "pagination" {
+		t.Fatalf("tab %v query %q", a.tabs.searchInTab, a.pickQuery)
+	}
+	w.Key(0, ui.KeyEnter)
+	w.Frame()
+	w.Frame()
+	if a.selected != "c:codex:n2" || a.tabs.right != "" || len(a.tabs.keys) != 2 {
+		t.Fatalf("selection %s tabs %v right %s", a.selected, a.tabs.keys, a.tabs.right)
+	}
+	w.Key(ui.Cmd|ui.Shift, ui.KeyF)
+	w.Frame()
+	if a.tabs.searchInTab {
+		t.Fatal("a new search should default to the right pane")
+	}
+	w.Type("完整消息")
+	w.Frame()
+	if err := w.Click("新标签页"); err != nil {
+		t.Fatal(err)
+	}
+	w.Frame()
+	w.Key(0, ui.KeyEnter)
+	w.Frame()
+	w.Frame()
+	if a.selected != peer.Key || a.tabs.right != "" || !a.completions.searchQuestion {
+		t.Fatalf("message match lost: selection %s, right %s, question %v", a.selected, a.tabs.right, a.completions.searchQuestion)
+	}
+	a.status = "本机 · macbook · 网关读取失败"
+	w.Frame()
+	if !w.HasText("远程会话同步失败") {
+		t.Fatal("gateway failure hidden")
+	}
+}
+
+func TestSidebarSource(t *testing.T) {
+	for _, tc := range []struct{ status, notice string }{
+		{"本机 · macbook", ""},
+		{"本机 · macbook · 网关", ""},
+		{"本机 · macbook · 网关同步中", "正在同步远程会话…"},
+		{"本机 · macbook · 网关读取失败", "远程会话同步失败"},
+		{"本机 · macbook · 未连接网关", "未连接网关，仅显示本机会话"},
+	} {
+		tip, notice := sidebarSource(tc.status)
+		if !strings.Contains(tip, "macbook") || notice != tc.notice {
+			t.Fatal(tc.status, tip, notice)
+		}
+	}
+}

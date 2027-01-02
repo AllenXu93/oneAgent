@@ -36,7 +36,17 @@ func (a *App) sessionSwitcher(c *ui.Context) {
 				ui.Text(c, title).Role(ui.RoleHeading).FontSize(15).FontWeight(600)
 				ui.Spacer(c)
 				if a.tabs.target == switchHere {
-					changed = a.searchCheckbox(c)
+					if a.tabsAvailable() && width >= minSessionPair {
+						index := 0
+						if a.tabs.searchInTab {
+							index = 1
+						}
+						if ui.Segmented(c, &index, "右侧分屏", "新标签页").FontSize(12).Tooltip("选择搜索结果的打开方式").Changed() {
+							a.tabs.searchInTab = index == 1
+							changed = true
+						}
+					}
+					changed = a.searchCheckbox(c) || changed
 				}
 			})
 			placeholder := "搜索标题、Agent 或目录"
@@ -133,9 +143,14 @@ func (a *App) switchResults(c *ui.Context, input ui.Element) {
 		a.stopMessageSearch()
 		switch a.tabs.target {
 		case switchHere:
-			if a.openTab(row.Key, switchBeside) {
-				a.tabs.searchHit = hit
-			} else if hit != nil {
+			destination := switchBeside
+			if a.tabs.searchInTab || a.layoutWidth < minSessionPair {
+				destination = switchNewTab
+			}
+			if a.openTabAt(row.Key, destination, hit) {
+				break
+			}
+			if hit != nil {
 				a.openMessageHit(*hit)
 			} else if row.Key != a.selected || !a.tabsAvailable() {
 				a.openSession(row.Key)

@@ -49,7 +49,6 @@ func (a *App) header(c *ui.Context) {
 	d := a.detail
 	s := displaySession(d.Session, d)
 	width := a.mainPaneWidth(c)
-	compact := width < 780
 	stack := width < 410
 	// The last committed viewport includes the composer, expanded details
 	// and terminal. Dock temporarily without changing the saved preference.
@@ -76,14 +75,6 @@ func (a *App) header(c *ui.Context) {
 		// an open ··· menu keeps them on screen so its anchor stays put.
 		controls := func(bar ui.Element) {
 			showIcons := !a.headerAutoHide || bar.Hovered() || a.pickOpen == "header-more" || a.paper.panel.open
-			linkedLabel := "＋ 新建关联对话"
-			if compact {
-				linkedLabel = "＋"
-			}
-			if ui.Button(c, linkedLabel).Label("＋ 新建关联对话").Tooltip("新建关联对话").Height(26).Padding(0, 8).FontSize(12).
-				Disabled(a.reviews.busy || a.reviews.create != nil).Clicked() {
-				a.openLinkedCreate(s, s.Engine, "")
-			}
 			if a.reviews.overview.NativeID == "" && a.toolbox.docked {
 				a.toolboxButton(c)
 			}

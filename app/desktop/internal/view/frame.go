@@ -185,13 +185,10 @@ func (a *App) sidebarTitleBar(c *ui.Context, expanded bool, toggle func()) {
 		btn.Children(func() {
 			ui.Icon(c, sidebarMark).Size(17, 17).TextColor(t.TextMuted)
 		})
-		if a.tabsAvailable() && len(a.tabs.keys) < 2 {
+		if !expanded && a.tabsAvailable() {
 			ui.Spacer(c)
-			if a.headerGlyph(c, plusMark, "打开新标签页", t.TextMuted, false).Tooltip("新标签页 · Cmd/Ctrl + T").Clicked() {
-				a.chooseSessionFor(switchNewTab)
-			}
-			if a.headerGlyph(c, splitAgentMark, "选择分屏会话", t.TextMuted, false).Tooltip("在右侧分屏打开 · Cmd/Ctrl + D").Clicked() {
-				a.chooseSessionFor(switchBeside)
+			if a.headerGlyph(c, searchMark, "搜索会话和消息", t.TextMuted, false).Clicked() {
+				a.startSessionSwitch()
 			}
 			ui.Box(c).Width(9)
 		}
@@ -470,7 +467,9 @@ func (a *App) main(c *ui.Context) {
 					launchMark(c, 0.62, false)
 					ui.Text(c, "欢迎使用 oneAgent").FontSize(22).Bold()
 					ui.Text(c, "选择项目目录和 Agent，发送第一条消息。").TextColor(t.TextMuted).TextAlign(ui.Center)
-					ui.Text(c, a.status).FontSize(11).TextColor(t.TextMuted)
+					if _, notice := sidebarSource(a.status); notice != "" {
+						ui.Text(c, notice).FontSize(11).TextColor(t.TextMuted)
+					}
 				default:
 					a.mark(c)
 					ui.Text(c, "oneAgent").FontSize(22).Bold()
