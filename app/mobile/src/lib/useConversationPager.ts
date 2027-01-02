@@ -26,6 +26,7 @@ export function useConversationPager<Item extends { key: string }>({
   const [atStart, setAtStart] = useState(true)
   const [showJump, setShowJump] = useState(false)
   const dragging = useRef(false)
+  const awaitingPage = useRef(false)
   const retry = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   const target = useRef<{ key: string; attempts: number } | null>(null)
   const viewport = useRef<ViewInstance>(null)
@@ -35,6 +36,7 @@ export function useConversationPager<Item extends { key: string }>({
 
   function cancelJump() {
     dragging.current = false
+    awaitingPage.current = false
     clearTimeout(retry.current)
     clearTimeout(align.current)
     pendingHistory.current = null
@@ -72,14 +74,17 @@ export function useConversationPager<Item extends { key: string }>({
   }
 
   function measure(retryBatch: boolean) {
+    awaitingPage.current = false
     const p = position.current
     const end = Math.max(0, p.content - p.height)
     setOverflow(end > 1)
     if (dragging.current) return
-    if (!userMovedRef.current || atBottomRef.current || (end <= 1 && !hasOlder)) {
+    if (!userMovedRef.current || atBottomRef.current) {
       followEnd(false, retryBatch)
     } else {
+      if (p.offset <= 1 && end > 1) readingPosition()
       p.offset = Math.min(p.offset, end)
+      setShowJump(end > 1 || hasOlder)
       setAtStart(p.offset <= 1)
     }
   }
@@ -96,8 +101,19 @@ export function useConversationPager<Item extends { key: string }>({
     void loadOlder()
   }
 
-  function page(direction: -1 | 1) {
+  // Native anchoring can move the viewport before the next scroll event
+  // reaches JS. Use its actual origin unless taps are still accumulating.
+  function readingPosition() {
     const p = position.current
+    if (userMovedRef.current && !awaitingPage.current) {
+      const y = listRef.current?.getNativeScrollRef?.()?.scrollTop
+      if (typeof y === 'number' && Number.isFinite(y)) p.offset = Math.max(0, y)
+    }
+    return p
+  }
+
+  function page(direction: -1 | 1) {
+    const p = readingPosition()
     const offset = pageOffset(p, direction)
     if (direction > 0 && offset >= p.content - p.height) {
       followEnd(true)
@@ -109,6 +125,7 @@ export function useConversationPager<Item extends { key: string }>({
     }
     beginReading()
     // Update synchronously so rapid taps accumulate between native scroll events.
+    awaitingPage.current = true
     p.offset = offset
     setAtStart(offset <= 1)
     listRef.current?.scrollToOffset({ offset, animated: false })
@@ -121,7 +138,7 @@ export function useConversationPager<Item extends { key: string }>({
 
   function alignInput(y: number) {
     beginReading()
-    const offset = Math.max(0, position.current.offset + y - 8)
+    const offset = Math.max(0, readingPosition().offset + y - 8)
     position.current.offset = offset
     setAtStart(offset <= 1)
     listRef.current?.scrollToOffset({ offset, animated: false })
@@ -213,11 +230,17 @@ export function useConversationPager<Item extends { key: string }>({
     // scroll offset shouldn't turn a keyboard resize into history reading.
     const previous = position.current
     const resized = layoutMeasurement.height !== previous.height || contentSize.height !== previous.content
+    // A previous tap may still be in the native event queue. A drag or
+    // layout change supersedes the command even if its event was coalesced.
+    if (awaitingPage.current && !resized && Math.abs(y - previous.offset) > 1) return
+    awaitingPage.current = false
     if (resized && atBottomRef.current && y >= previous.offset - 1) return
     position.current = { offset: y, height: layoutMeasurement.height, content: contentSize.height }
     setAtStart(y <= 1)
-    atBottomRef.current = end - y <= Math.min(80, end / 2)
-    setShowJump(!atBottomRef.current)
+    // Reflow can temporarily put the end next to the reader. Only a
+    // gesture may resume following here. The down button uses followEnd.
+    if (dragging.current || atBottomRef.current) atBottomRef.current = end - y <= Math.min(80, end / 2)
+    setShowJump(!atBottomRef.current && (end > 1 || hasOlder))
     if (atBottomRef.current) setNewAt(null)
     // Keyboard and layout notifications can repeat the same offset.
     if (dragging.current && hasOlder && y < 160 && y < previous.offset && !olderError && !atBottomRef.current) void loadOlder()

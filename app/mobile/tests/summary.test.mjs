@@ -156,3 +156,16 @@ test('task prompts and quiet checks have the same metadata in history and the li
   assert.deepEqual(summaryTurns(history, [], 1)[0].scheduled, scheduled)
   assert.deepEqual(text(turn), ['result'])
 })
+
+test('refreshing the same historical reply does not collapse it back to a preview', () => {
+  const full = { ...row(1), reply: 'first paragraph\nsecond paragraph', reply_message_id: 'a1', finished_at: 't1' }
+  const history = mergeSummary(undefined, { turns: [full], next_cursor: 20 })
+  const preview = { ...full, reply: 'first…', reply_truncated: true }
+  const refresh = changes => mergeSummary(history, { turns: [{ ...preview, ...changes }, row(2)], next_cursor: 21 }).rows[0]
+  assert.equal(refresh({}).reply, full.reply)
+  assert.ok(!refresh({}).reply_truncated)
+  for (const changes of [{ reply: 'other…' }, { reply_message_id: 'a2' }, { finished_at: 't2' }, { order: 6 },
+    { reply_parts: [{ type: 'image', attachment_id: 'updated' }] }]) {
+    assert.equal(refresh(changes).reply_truncated, true)
+  }
+})

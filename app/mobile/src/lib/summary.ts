@@ -60,6 +60,10 @@ export interface StoredTurn {
   }[]
 }
 
+function replyImages(row: SummaryRow) {
+  return row.reply_parts?.filter(part => part.type === 'image') ?? []
+}
+
 // A refreshed head can overlap pages the reader already opened. Keep the
 // prefix only when the common turn still occupies the same indexed slot.
 export function mergeSummary(history: SummaryHistory | undefined, page: SummaryPage, before = 0): SummaryHistory {
@@ -69,6 +73,15 @@ export function mergeSummary(history: SummaryHistory | undefined, page: SummaryP
   const known = new Map(previous.map(row => [row.key, row]))
   const rows = (page.turns ?? []).map(row => {
     const old = known.get(row.key)
+    // As newer answers consume the page budget, a settled answer can
+    // return as a preview again. Do not shrink a row the reader already has.
+    if (row.reply_truncated && old && !old.reply_truncated && row.reply_message_id &&
+      row.reply_message_id === old.reply_message_id && row.order === old.order &&
+      row.finished_at && row.finished_at === old.finished_at && row.reply?.endsWith('…') &&
+      old.reply?.trimStart().startsWith(row.reply.slice(0, -1)) &&
+      JSON.stringify(replyImages(old)) === JSON.stringify(replyImages(row))) {
+      row = { ...row, reply: old.reply, reply_parts: old.reply_parts, reply_truncated: old.reply_truncated }
+    }
     return old && JSON.stringify(old) === JSON.stringify(row) ? old : row
   })
   const fresh = { rows, next: page.next_cursor, before: page.previous_cursor ?? 0 }
