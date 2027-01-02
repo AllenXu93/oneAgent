@@ -401,3 +401,45 @@ func TestListMergedReadsOnlyNamedRefs(t *testing.T) {
 		t.Fatalf("scoped list = %+v, %v", rows, err)
 	}
 }
+
+func TestListActionWaitLifecycle(t *testing.T) {
+	root := t.TempDir()
+	s := Session{Status: StatusInProgress, Active: &ActiveTurn{ID: "current"}}
+	if err := createSession(root, &s); err != nil {
+		t.Fatal(err)
+	}
+	log, err := os.CreateTemp(root, "log")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer log.Close()
+	w := worker{root: root, id: s.ID, log: log, turnID: "current", stderr: os.Stderr}
+	check := func(reason string) {
+		t.Helper()
+		got, err := readSession(root, s.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		row := rowOf(got, "local")
+		if row.Status != store.StatusInProgress || !row.IsActive() || row.IncompleteReason != reason || got.IncompleteReason != "" {
+			t.Fatalf("status %q reason %q want %q", row.Status, row.IncompleteReason, reason)
+		}
+	}
+	ask := engine.Event{Type: engine.TypeNotice, Kind: engine.ActionRequested, CallID: "q", Input: []byte(`{"id":"q","kind":"input"}`)}
+	approve := engine.Event{Type: engine.TypeNotice, Kind: engine.ActionRequested, CallID: "x", Input: []byte(`{"id":"x","kind":"command","command":"private"}`)}
+	w.parsedEvent(ask)
+	check(store.ReasonInputRequired)
+	w.parsedEvent(approve)
+	check(store.ReasonApprovalRequired)
+	w.turnID = "stale"
+	w.parsedEvent(engine.Event{Type: engine.TypeNotice, Kind: engine.ActionResolved, CallID: "x"})
+	check(store.ReasonApprovalRequired)
+	w.turnID = "current"
+	w.parsedEvent(engine.Event{Type: engine.TypeNotice, Kind: engine.ActionResolved, CallID: "x"})
+	check(store.ReasonInputRequired)
+	w.parsedEvent(engine.Event{Type: engine.TypeNotice, Kind: engine.ActionResolved, CallID: "q"})
+	check("")
+	approve.Imported = true
+	w.parsedEvent(approve)
+	check("")
+}

@@ -4,9 +4,25 @@ package session
 
 import (
 	"context"
+	"encoding/json"
 
 	"github.com/AllenXu93/oneAgent/engine"
 )
+
+func (t *ActiveTurn) applyAction(e engine.Event) {
+	if e.Kind == engine.ActionResolved {
+		delete(t.PendingActions, e.CallID)
+		return
+	}
+	var action struct{ ID, Kind string }
+	if json.Unmarshal(e.Input, &action) != nil || action.ID != e.CallID || action.Kind == "" {
+		return
+	}
+	if t.PendingActions == nil {
+		t.PendingActions = make(map[string]string)
+	}
+	t.PendingActions[e.CallID] = action.Kind
+}
 
 // ReplyAction resolves a request on the active, matching worker turn.
 func (m *Manager) ReplyAction(ctx context.Context, id, turnID, actionID string, answer engine.ActionReply) error {

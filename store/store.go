@@ -62,6 +62,9 @@ const (
 // ReasonInputRequired is the IncompleteReason of a session waiting for an answer.
 const ReasonInputRequired = "input_required"
 
+// ReasonApprovalRequired identifies a live turn paused for authorization.
+const ReasonApprovalRequired = "approval_required"
+
 // ReasonTimeout is the IncompleteReason of a managed turn that reached the deadline its
 // host gave it. The session itself stays usable.
 const ReasonTimeout = "timeout"
@@ -194,7 +197,8 @@ type Session struct {
 	State  string `json:"state,omitempty"`
 	Status string `json:"status"`
 	// IncompleteReason says why an incomplete session stopped short, such as
-	// "input_required" or "interrupted".
+	// "input_required" or "interrupted". For in_progress rows it can also
+	// describe a pending interaction without changing the worker lifecycle.
 	IncompleteReason string `json:"incomplete_reason,omitempty"`
 	// Owner names the host that keeps this session's content itself, such as "senate".
 	// A Sink gets the row and no events for an owned session.

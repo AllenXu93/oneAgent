@@ -91,7 +91,8 @@ type worker struct {
 	// lastParsedError includes replayed events so takeover also avoids duplicating it.
 	lastParsedError string
 	// pendingSteer holds the candidate user message followed by concurrent CLI events.
-	pendingSteer []engine.Event
+	pendingSteer  []engine.Event
+	actionChanges []engine.Event // guarded by logMu, drained under metadata lock
 
 	// queueSteer serializes explicit steering, queueing an input, and picking the next
 	// turn, so a message is never appended after the worker has decided to exit.

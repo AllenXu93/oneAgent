@@ -20,8 +20,8 @@ import (
 const CodexMetadataVersion = 3
 
 // CodexRolloutVersion tracks parser changes that require replaying affected
-// rollouts. Version 8 also recognizes notifications appended to reports.
-const CodexRolloutVersion = 8
+// rollouts. Version 9 recognizes computer activity and completion markers.
+const CodexRolloutVersion = 9
 
 const codexScheduledAutomation = "automation_heartbeat_scheduled"
 
@@ -252,6 +252,15 @@ func codexUserText(text string) []Event {
 // CodexRolloutNeedsReplay reports whether this line uses a rollout feature
 // that the previous collector parsed differently.
 func CodexRolloutNeedsReplay(line []byte, version int) bool {
+	if version < 9 && (bytes.Contains(line, []byte("::browser-complete{")) || bytes.Contains(line, []byte("mcp__cua_repl"))) {
+		var meta SessionMeta
+		events, _ := (codexSessions{}).ParseLine(line, &meta)
+		for _, e := range events {
+			if e.Kind == NoticeComputerComplete || e.Kind == ToolKindComputer {
+				return true
+			}
+		}
+	}
 	if version < 6 && (bytes.Contains(line, []byte(`"input_file"`)) ||
 		bytes.Contains(line, []byte(`"input_image"`)) && (bytes.Contains(line, []byte("</image>")) || bytes.Contains(line, []byte(`\u003c/image\u003e`)))) {
 		return true
@@ -553,6 +562,9 @@ func (s codexSessions) ParseLine(line []byte, meta *SessionMeta) (events []Event
 		switch {
 		case value == "":
 		case p.Role == "assistant":
+			if title, ok := codex.BrowserCompletion(value); ok {
+				return []Event{{Type: TypeNotice, Kind: NoticeComputerComplete, Text: title}}, at
+			}
 			event := Event{Type: TypeAssistant, Text: value}
 			if p.Phase == "final_answer" {
 				event.NativeMessageID = CodexForkPoint(meta.CodexTurnID)
@@ -613,7 +625,11 @@ func (s codexSessions) ParseLine(line []byte, meta *SessionMeta) (events []Event
 		if p.Name == "request_user_input" {
 			meta.State = StateAsking
 		}
-		return []Event{{Type: TypeToolUse, Tool: p.Name, CallID: p.CallID, Input: codexToolInput(input)}}, at
+		event := Event{Type: TypeToolUse, Tool: p.Name, CallID: p.CallID, Input: codexToolInput(input)}
+		if title, ok := codex.ComputerActivity(p.Namespace, p.Name, event.Input); ok {
+			event.Kind, event.Summary = ToolKindComputer, title
+		}
+		return []Event{event}, at
 	case "function_call_output", "custom_tool_call_output":
 		meta.State = StateOpen
 		output := flexibleText(p.Output)

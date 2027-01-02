@@ -385,6 +385,8 @@ oneagent sync
 
 采集的状态由驱动的 `ParseLine` 写入 `SessionMeta.State`（`open`、`asking`、`done`、`failed`），查询时结合文件时间得出。手动 session 只能从文件推断，所以 `in_progress` 和 `incomplete` 是推断结果，不是事实；`incomplete_reason` 说明是等回答还是被打断。
 
+Codex 驱动将电脑操作工具的 `title` 用作步骤标题，把助手单独发送的 `::browser-complete` 解析为 `computer_complete` 通知。会话摘要把结束通知并入相邻的操作步骤，保留原始区间供展开查看，工具次数只统计实际调用。旧采集记录按需重放，用户消息中的示例保留原文。
+
 ## 11. CLI 管理
 
 可选接口，驱动实现后 `cli install` 和 `cli upgrade` 才可用：

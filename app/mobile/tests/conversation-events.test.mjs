@@ -197,3 +197,10 @@ test('starting the next turn leaves completed execution groups folded', () => {
   assert.deepEqual(shown.map(e => e.type), ['user', 'steps', 'assistant', 'user'])
   assert.equal(shown[1].steps, stats)
 })
+
+test('interaction labels override execution while computer summaries keep real counts', () => {
+  const step = { tools: 3, thinking: 1, pending: 1 }
+  assert.equal(stepLabel(step, '待审批'), '待审批 · 3 个工具 · 1 段思考')
+  assert.equal(stepLabel({ tools: 3, kinds: { computer: 1, shell: 2 } }), '1 次电脑操作 · 2 条命令')
+  assert.equal(stepLabel({ tools: 0, computer_title: 'Closed window' }), 'Closed window')
+})

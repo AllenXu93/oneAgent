@@ -47,6 +47,8 @@ const (
 
 // Event kinds a host may render differently.
 const (
+	NoticeComputerComplete = "computer_complete"
+
 	// Scheduled messages carry the task name in Summary. A task's instructions
 	// are a notice so they never become user input or a new turn boundary.
 	NoticeScheduledTask = "scheduled_task"

@@ -8,14 +8,15 @@ import (
 // The normalized tool categories a host can display without knowing which CLI ran the
 // tool. A tool a driver does not recognize is ToolKindOther.
 const (
-	ToolKindShell  = "shell"
-	ToolKindRead   = "read"
-	ToolKindWrite  = "write"
-	ToolKindEdit   = "edit"
-	ToolKindSearch = "search"
-	ToolKindWeb    = "web"
-	ToolKindTask   = "task"
-	ToolKindOther  = "other"
+	ToolKindShell    = "shell"
+	ToolKindRead     = "read"
+	ToolKindWrite    = "write"
+	ToolKindEdit     = "edit"
+	ToolKindSearch   = "search"
+	ToolKindWeb      = "web"
+	ToolKindTask     = "task"
+	ToolKindComputer = "computer"
+	ToolKindOther    = "other"
 )
 
 // ToolKinder is optional: a driver maps its own CLI's tool names. The same name can

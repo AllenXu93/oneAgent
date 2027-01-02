@@ -225,7 +225,7 @@ func (a *App) loadPreviewHistory(p *sideConversation, reader earlierReader) {
 
 func (a *App) sideConversationView(c *ui.Context, p *sideConversation) {
 	t := c.Theme()
-	s := p.session
+	s := displaySession(p.session, p.detail)
 	title := tree.AgentLabel(s)
 	if title == "" {
 		title = "未命名会话"
@@ -236,7 +236,7 @@ func (a *App) sideConversationView(c *ui.Context, p *sideConversation) {
 			ui.Text(c, title).Grow(1).MinWidth(0).Shrink(1).SingleLine().FontSize(14).FontWeight(600).Tooltip(title)
 			if label := agentStateLabel(s); label != "" {
 				color := statusColor(t, s.Status)
-				if runningStatus(s.Status) {
+				if runningStatus(s.Status) && waitLabel(s) == "" {
 					color = a.colors(c).action
 				}
 				badge(c, label, color, tint(color, .12))

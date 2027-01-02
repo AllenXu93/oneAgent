@@ -421,3 +421,47 @@ func TestCodexScheduledHeartbeat(t *testing.T) {
 		t.Fatalf("used another thread's name: %+v", e)
 	}
 }
+
+func TestCodexComputerActivity(t *testing.T) {
+	call := []byte(`{"type":"response_item","payload":{"type":"function_call","namespace":"mcp__cua_repl","name":"js","call_id":"c","arguments":"{\"code\":\"x()\",\"title\":\"检查输入框\"}"}}`)
+	done := []byte(`{"type":"response_item","payload":{"type":"message","phase":"commentary","role":"assistant","content":[{"type":"output_text","text":"::browser-complete{title=\"Closed the idle desktop window\"}"}]}}`)
+	for _, tc := range []struct {
+		line             []byte
+		typ, kind, title string
+	}{
+		{call, TypeToolUse, ToolKindComputer, "检查输入框"},
+		{done, TypeNotice, NoticeComputerComplete, "Closed the idle desktop window"},
+	} {
+		events, _ := (codexSessions{}).ParseLine(tc.line, &SessionMeta{})
+		if len(events) != 1 || events[0].Type != tc.typ || events[0].Kind != tc.kind || events[0].Text+events[0].Summary != tc.title {
+			t.Fatalf("%+v", events)
+		}
+		if !CodexRolloutNeedsReplay(tc.line, 8) || CodexRolloutNeedsReplay(tc.line, CodexRolloutVersion) {
+			t.Fatal("unexpected replay")
+		}
+	}
+	for _, line := range []string{
+		strings.Replace(string(done), "assistant", "user", 1),
+		strings.Replace(string(done), "::browser", "example ::browser", 1),
+		strings.Replace(string(done), "title=", "other=", 1),
+		strings.Replace(string(call), "mcp__cua_repl", "other", 1),
+	} {
+		events, _ := (codexSessions{}).ParseLine([]byte(line), &SessionMeta{})
+		if len(events) != 1 || events[0].Kind != "" || CodexRolloutNeedsReplay([]byte(line), 8) {
+			t.Fatalf("literal changed %v", events)
+		}
+	}
+}
+
+func TestCodexLiveComputerActivity(t *testing.T) {
+	var events []Event
+	turn := codexTurn{reply: "previous", sink: Sink{Event: func(e Event) { events = append(events, e) }}}
+	turn.handle(codexNotification{method: "item/started", params: json.RawMessage(`{"item":{"type":"mcpToolCall","server":"cua_repl","tool":"js","id":"c","arguments":{"title":"打开会话","code":"x()"}}}`)})
+	turn.handle(codexNotification{method: "item/started", params: json.RawMessage(`{"item":{"type":"dynamicToolCall","namespace":"mcp__cua_repl","tool":"js","id":"d","arguments":{"title":"检查输入框"}}}`)})
+	turn.handle(codexNotification{method: "item/completed", params: json.RawMessage(`{"item":{"type":"agentMessage","id":"a","phase":"commentary","text":"::browser-complete{title=\"Closed window\"}"}}`)})
+	if len(events) != 3 || events[0].Kind != ToolKindComputer || events[0].Summary != "打开会话" ||
+		events[1].Kind != ToolKindComputer || events[1].Summary != "检查输入框" || events[2].Kind != NoticeComputerComplete ||
+		events[2].Text != "Closed window" || events[2].StreamID != "codex:a" || turn.reply != "previous" {
+		t.Fatalf("wrong activity or reply: %v %q", events, turn.reply)
+	}
+}

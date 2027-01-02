@@ -47,7 +47,7 @@ func paneTitle(c *ui.Context, title string) ui.Element {
 func (a *App) header(c *ui.Context) {
 	t := c.Theme()
 	d := a.detail
-	s := d.Session
+	s := displaySession(d.Session, d)
 	width := a.mainPaneWidth(c)
 	compact := width < 780
 	stack := width < 410
@@ -120,6 +120,9 @@ func (a *App) header(c *ui.Context) {
 					label := statusLabel(s.Status, s.IncompleteReason)
 					ui.Row(c).Size(7, 7).Radius(3.5).Background(color).Label(label).Tooltip(label).
 						Margin(0, 0, 3, 0)
+					if waitLabel(s) != "" {
+						ui.Text(c, label).FontSize(11).FontWeight(600).TextColor(color).SingleLine()
+					}
 				}
 				if width >= headerCostWidth {
 					ui.Text(c, relative(s.Updated)).FontSize(11).TextColor(t.TextMuted).SingleLine()

@@ -112,3 +112,14 @@ test('month filters clamp to the last available day and session estimates distin
   assert.equal(sessionPrice({ cost_usd: 1, unpriced: ['b'] }), '≥ $1.00')
   assert.equal(sessionPrice({ cost_usd: 0 }), '$0')
 })
+
+test('live approvals need attention without disabling live controls', () => {
+  const s = { status: 'in_progress', incomplete_reason: 'approval_required' }
+  assert.equal(isLive(s), true)
+  assert.equal(statusLabel(s), '待审批')
+  assert.equal(statusTone(s), 'wait')
+  assert.equal(listStatus(s, Date.now()), '待处理')
+  assert.equal(listStatusMatches(s, '待审批', Date.now()), true)
+  assert.equal(listStatusMatches(s, '待回答', Date.now()), false)
+  assert.equal(statusLabel({ ...s, status: 'completed' }), '已完成')
+})

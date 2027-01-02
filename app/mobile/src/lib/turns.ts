@@ -40,6 +40,7 @@ export interface TurnBlock {
   text?: string
   parts?: MessagePart[]
   tool?: TurnTool
+  computerComplete?: boolean
   waitingForWriter?: boolean
   writerConflict?: boolean
 }
@@ -182,6 +183,7 @@ function blockOf(event: DisplayEvent, tools: Map<string, TurnBlock>): TurnBlock 
     }
 
     case 'notice':
+      if (event.kind === 'computer_complete') return { kind: 'notice', time, text: event.text, computerComplete: true }
       if (event.kind === 'writer_busy') return { kind: 'notice', time, text: waitingMessage, waitingForWriter: true }
       if (event.kind === 'agent_action' || event.kind === 'agent_action_resolved') return null
     case 'input_request':

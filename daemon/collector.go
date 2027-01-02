@@ -490,7 +490,7 @@ func (d *daemon) recordManaged(ctx context.Context) error {
 			receiptErrors = append(receiptErrors, err)
 		}
 		key := local.Key{Engine: s.Engine, NativeID: s.NativeID}
-		status, reason := s.Status, s.IncompleteReason
+		status, reason := s.Status, s.StatusReason()
 		if status == store.StatusIncomplete && reason == store.ReasonBusy {
 			// The native writer still owns this conversation. A remote reader
 			// can infer liveness from the collected state and activity time.

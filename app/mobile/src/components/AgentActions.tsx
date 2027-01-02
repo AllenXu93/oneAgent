@@ -21,29 +21,35 @@ type Item = { turn: string; action: AgentAction }
 const labels: Record<string, string> = { skip: '跳过', grantTurn: '仅本轮允许', accept: '允许一次', decline: '拒绝', cancel: '停止本轮' }
 const titles = { tool: '需要批准工具调用', permissions: '请求本轮权限', confirm: '请确认', input: '需要补充信息', command: '需要批准命令', files: '需要批准文件修改', network: '需要批准网络访问' }
 
-function pending(events: TranscriptEvent[]): Item[] {
+export function pendingActions(events: TranscriptEvent[]) {
   const turnID = events.findLast(e => !e.imported && e.turn_id)?.turn_id
-  if (!turnID) return []
+  if (!turnID) return { items: [], reason: undefined }
+  let resolved = false
   const actions = new Map<string, Item>()
   for (const e of events) {
     if (e.turn_id !== turnID || e.type !== 'notice' || !e.call_id || e.imported) continue
-    if (e.kind === 'agent_action_resolved') actions.delete(e.call_id)
+    if (e.kind === 'agent_action_resolved') {
+      actions.delete(e.call_id)
+      resolved = true
+    }
     if (e.kind !== 'agent_action' || typeof e.input !== 'object' || e.input === null) continue
     const a = e.input as AgentAction
     if (a.id !== e.call_id || !Object.hasOwn(titles, a.kind)) continue
     if (a.kind === 'input' ? !Array.isArray(a.questions) : !Array.isArray(a.decisions)) continue
     actions.set(a.id, { turn: turnID, action: a })
   }
-  return [...actions.values()]
+  const items = [...actions.values()]
+  const reason = items.some(item => item.action.kind !== 'input') ? 'approval_required'
+    : items.length ? 'input_required' : resolved ? '' : undefined
+  return { items, reason }
 }
 
-export function AgentActions({ events, gateway, token, session }: {
-  events: TranscriptEvent[]
+export function AgentActions({ actions, gateway, token, session }: {
+  actions: Item[]
   gateway: string
   token: string
   session: Ref
 }) {
-  const actions = pending(events)
   if (!actions.length) return null
   return (
     <ScrollView style={styles.list} keyboardShouldPersistTaps="handled">

@@ -10,6 +10,7 @@ export interface StoredTurn {
     watch?: SessionWatch
     ts: string
     message_id?: string
+    notice_kind?: string
     user_display?: PromptDisplay
     text?: string
     error?: string
@@ -26,11 +27,12 @@ export interface StoredTurn {
 }
 
 export function detailBlocks(detail: StoredTurn): TurnBlock[] {
-  return (detail.blocks ?? []).map(({ kind, text, ts, tool, parts, error, error_kind, user_display, watch }): TurnBlock => {
+  return (detail.blocks ?? []).map(({ kind, notice_kind, text, ts, tool, parts, error, error_kind, user_display, watch }): TurnBlock => {
     if (kind === 'error') return turnError(ts, error || text || '', error_kind)
     if (kind === 'writer_wait') return { kind: 'notice', time: ts, text: waitingMessage, waitingForWriter: true }
     return {
       kind: kind === 'compact' ? 'notice' : kind,
+      ...(notice_kind === 'computer_complete' && { computerComplete: true }),
       ...(watch && { watch }),
       ...(user_display && { display: user_display }),
       time: ts, text: error || text, parts: parts ?? tool?.output_parts,

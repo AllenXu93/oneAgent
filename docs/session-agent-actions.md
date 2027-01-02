@@ -27,6 +27,10 @@
 
 Codex 桌面版把异步问答结果记成一条用户消息。oneAgent 桌面版和手机端按原顺序引用每个问题并显示对应回答。历史记录和实时消息共用驱动解码，原始会话保持不变。只有完整、独立的 `<send_user_message_question_reply>` 消息会被展开，正文中引用的示例和未收全的消息保留原文。已回答的问题不会再次弹出待处理卡片。
 
+桌面和手机根据当前轮次未处理的请求显示「待审批」或「待回答」。两类请求同时存在时优先显示「待审批」。请求处理完毕后恢复执行状态。导入的历史记录和其他轮次的请求不参与判断。
+
+列表同步保留 `status=in_progress`，通过 `incomplete_reason` 传递 `approval_required` 或 `input_required`。此时会话仍可停止，审批策略保持不变。旧 worker 没有这项列表信息，打开会话后客户端可从实时请求事件判断。
+
 ## 传输与兼容
 
 - 手机通过 `POST /v1/sessions/interactive` 新建交互会话。桌面通过本机 daemon 的 `POST /fleet/new/interactive` 启动交互会话，跨机器时经 Gateway 的 `POST /v1/sessions/interactive` 发送第 16 版运行命令。客户端、网关和执行机都需要支持相应入口。旧版会拒绝新版交互启动请求。既有会话无需迁移。

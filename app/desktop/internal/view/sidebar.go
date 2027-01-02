@@ -502,7 +502,7 @@ func (a *App) filterButton(c *ui.Context) {
 	groups := []sidebarFilterGroup{
 		multiSidebarFilter("工作空间", "全部工作空间", a.homeWorkspaceNames(), &a.workspaceChoices),
 		agents,
-		multiSidebarFilter("状态", "全部状态", []string{"仅活跃", "运行中", "待处理", "待回答", "已结束", "已完成", "失败", sidebarArchived}, &a.statusChoices),
+		multiSidebarFilter("状态", "全部状态", []string{"仅活跃", "运行中", "待处理", "待审批", "待回答", "已结束", "已完成", "失败", sidebarArchived}, &a.statusChoices),
 		{label: "最近更新时间", options: windows, pick: func(value string) { a.windowChoice = value }},
 	}
 	t := c.Theme()
@@ -591,7 +591,7 @@ func sidebarStatusMatches(status string, s model.Session, now time.Time) bool {
 	if s.Archived {
 		return status == sidebarArchived
 	}
-	running := runningStatus(s.Status) || s.Status == "" && s.Active
+	running := runningStatus(s.Status) && waitLabel(s) == "" || s.Status == "" && s.Active
 	switch status {
 	case "仅活跃":
 		return s.Active
@@ -599,8 +599,8 @@ func sidebarStatusMatches(status string, s model.Session, now time.Time) bool {
 		return running
 	case "待处理":
 		return !running && wantsAttention(s, now)
-	case "待回答":
-		return s.Status == "waiting" || s.Status == "incomplete" && s.IncompleteReason == "input_required"
+	case "待审批", "待回答":
+		return statusLabel(s.Status, s.IncompleteReason) == status
 	case "已结束":
 		return !s.Active && quietStatus(s.Status, s.IncompleteReason, s.Updated, now)
 	case "已完成", "失败":
@@ -1087,12 +1087,14 @@ func (a *App) sessionRowBody(c *ui.Context, s *model.Session, selected bool, sub
 // stopped short. Both the one-line tree row and the active list use it.
 func (a *App) sessionStateMark(c *ui.Context, s *model.Session) {
 	t := c.Theme()
+	display := displaySession(*s, a.detail)
+	s = &display
 	if s.IsWorktree {
 		ui.Icon(c, branchMark).Size(12, 12).TextColor(t.TextMuted).Label("独立工作树").Tooltip("独立工作树")
 	}
 	completed := s.Status == "completed" || s.Status == "done"
 	switch {
-	case runningStatus(s.Status) || s.Status == "" && s.Active:
+	case runningStatus(s.Status) && waitLabel(*s) == "" || s.Status == "" && s.Active:
 		ui.Spinner(c).Size(10, 10).TextColor(a.colors(c).action).
 			Tooltip(statusLabel(s.Status, s.IncompleteReason))
 	case showUnread(s) && (completed || s.Status == ""):
@@ -1323,6 +1325,7 @@ func (a *App) filterSessionRows(filter sessionRowFilter) ([]model.Session, sideb
 	includeArchived := slices.Contains(a.statusChoices, sidebarArchived)
 	onlyArchived := a.onlyArchived()
 	for _, s := range rows {
+		s = displaySession(s, a.detail)
 		if filter.hideSubagents && childAgent(&s) {
 			continue
 		}

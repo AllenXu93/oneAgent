@@ -243,6 +243,10 @@ var terminalMark = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/sv
 <path fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" d="M7 9.5l2.5 2.5L7 14.5M12.5 15H17"/>
 </svg>`))
 
+var computerMark = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round">
+<rect x="2" y="3" width="20" height="14" rx="2.5"/><path d="M9 17v4h6v-4"/>
+</svg>`))
+
 var searchMark = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
 <circle cx="10.5" cy="10.5" r="6.5" fill="none" stroke="currentColor" stroke-width="1.8"/>
 <path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" d="M15.4 15.4 21 21"/>
@@ -642,6 +646,9 @@ func quietStatus(status, reason string, updated, now time.Time) bool {
 }
 
 func statusLabel(status, reason string) string {
+	if label := waitLabel(model.Session{Status: status, IncompleteReason: reason}); label != "" {
+		return label
+	}
 	switch status {
 	case "running", "in_progress", "working", "starting", "active":
 		return "运行中"

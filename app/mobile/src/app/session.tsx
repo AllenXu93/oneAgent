@@ -21,7 +21,7 @@ import { Archive, ArrowDown, ChevronDown, ChevronLeft, CircleSlash, Ellipsis, Pe
 import { CompletionTurn } from '@/components/CompletionTurn'
 import { FilePreview } from '@/components/FilePreview'
 import { RemoteTerminal } from '@/components/RemoteTerminal'
-import { AgentActions } from '@/components/AgentActions'
+import { AgentActions, pendingActions } from '@/components/AgentActions'
 import { completionKey, completionOnly, completionTarget, visibleTurns } from '@/lib/completions'
 import { ConversationPager } from '@/components/ConversationPager'
 import { useConversationPager } from '@/lib/useConversationPager'
@@ -68,6 +68,7 @@ import {
   sessionPrice,
   sessionLocation,
   shortPath,
+  interactionLabel,
   statusLabel,
   statusTone,
   title,
@@ -688,7 +689,8 @@ function ConversationScreen({ scope }: { scope: string }) {
   // The watched transcript owns the turn state once it arrives.
   const sessionStatus = session?.status
   const liveStatus = transcript?.status || sessionStatus || ''
-  const live = { status: liveStatus, incomplete_reason: session?.incomplete_reason }
+  const requests = useMemo(() => pendingActions(transcript?.events ?? []), [transcript?.events])
+  const live = { status: liveStatus, incomplete_reason: requests.reason ?? session?.incomplete_reason }
   const tone = statusTone(live)
 
   // Draft snapshots reuse the indexed formal history when the active turn is known.
@@ -1305,7 +1307,7 @@ function ConversationScreen({ scope }: { scope: string }) {
               keyExtractor={(item) => item.key}
               renderItem={({ item }) => 'readThrough' in item
                 ? <View style={styles.readMarker} />
-                : <TurnRow turn={item} promptRefs={pager.promptRefs}
+                : <TurnRow turn={item} promptRefs={pager.promptRefs} interaction={item.running ? interactionLabel(live) : undefined}
                     loadDetail={canLoad && authorizedResults && view === 'default' ? loadDetail : undefined}
                     result={item.id ? turnResults.get(item.id) : undefined} />}
               ListHeaderComponent={
@@ -1395,7 +1397,7 @@ function ConversationScreen({ scope }: { scope: string }) {
           <MessageQueue items={queuedItems} sending={sending || recovering || delivery.checking} onSteer={steerQueued} onRemove={takeBackQueued} />
         ) : null}
 
-        {managed && running && transcript && <AgentActions events={transcript.events}
+        {managed && running && transcript && <AgentActions actions={requests.items}
           gateway={gateway} token={token} session={ref} />}
         {!readOnly && recovering && <PendingDelivery delivery={delivery} />}
         {!readOnly && (
