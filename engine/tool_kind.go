@@ -3,6 +3,8 @@ package engine
 import (
 	"encoding/json"
 	"strings"
+
+	"github.com/AllenXu93/oneAgent/engine/driver/codex"
 )
 
 // The normalized tool categories a host can display without knowing which CLI ran the
@@ -56,6 +58,15 @@ func toolKind(d Driver, tool string) string {
 		return kinder.ToolKind(tool)
 	}
 	return ToolKind(tool)
+}
+
+// CommandActivity classifies driver-specific command wrappers and polls
+// for display without changing the tool kind stored in the transcript.
+func CommandActivity(driver, name string) (command, poll bool) {
+	if driver == "codex" {
+		return codex.CommandActivity(name)
+	}
+	return false, false
 }
 
 // ToolUse builds a live tool_use event with the same one-line Summary the transcript

@@ -5,7 +5,6 @@ import (
 
 	"github.com/AllenXu93/oneAgent/app/desktop/internal/model"
 	"github.com/AllenXu93/oneAgent/engine"
-	"github.com/AllenXu93/oneAgent/engine/driver/codex"
 	"github.com/AllenXu93/oneAgent/pkg/turnview"
 	"github.com/egoist/mygo/ui"
 )
@@ -75,7 +74,7 @@ func (a *App) liveStepGroup(c *ui.Context, v transcriptView, group []*model.Bloc
 		if first == nil {
 			first = tool
 		}
-		command, poll := codex.CommandActivity(tool.Name)
+		command, poll := engine.CommandActivity(v.detail.Session.Engine, tool.Name)
 		switch {
 		case tool.Kind == engine.ToolKindComputer:
 			computer++

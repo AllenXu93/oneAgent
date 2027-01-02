@@ -5,7 +5,6 @@ import (
 	"time"
 
 	"github.com/AllenXu93/oneAgent/engine"
-	"github.com/AllenXu93/oneAgent/engine/driver/codex"
 )
 
 // StepGroup describes consecutive execution blocks. [From, To) indexes the
@@ -66,8 +65,8 @@ func groupForDriver(blocks []*Block, start int, driver string) (*StepGroup, time
 			}
 			// Count Code Mode alongside commands for display only. Its raw
 			// tool kind distinguishes wrappers from direct shell calls.
-			if driver == "codex" && kind == ToolOther {
-				if command, _ := codex.CommandActivity(t.Name); command {
+			if kind == ToolOther {
+				if command, _ := engine.CommandActivity(driver, t.Name); command {
 					kind = ToolShell
 				}
 			}

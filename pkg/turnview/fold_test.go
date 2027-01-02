@@ -152,6 +152,10 @@ func TestComputerCommandCountPreservesCodeMode(t *testing.T) {
 		{Kind: BlockTool, Tool: &Tool{Kind: engine.ToolKindComputer}},
 		{Kind: BlockTool, Tool: code},
 	}}
+	other := ConversationPage([]*Turn{turn}, "claude", false)[0]
+	if other.Blocks[0].Steps.Kinds[ToolShell] != 0 {
+		t.Fatal("Codex command wrapper applied to another driver")
+	}
 	row := ConversationPage([]*Turn{turn}, "codex", false)[0]
 	if g := row.Blocks[0].Steps; g.Tools != 2 || g.Kinds[ToolShell] != 1 || code.Kind != ToolOther {
 		t.Fatalf("group %+v, tool %+v", g, code)
