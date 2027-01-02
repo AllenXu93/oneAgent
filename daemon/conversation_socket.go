@@ -345,6 +345,14 @@ func (d *daemon) serveConversations(ctx context.Context, service *Conversations,
 		}
 		writeFleet(w, struct{}{}, fleetService.RemoveQueued(ctx, p.Key, p.TurnID))
 	})
+	serveFleet("POST /fleet/approval", func(ctx context.Context, r *http.Request, w http.ResponseWriter) {
+		var p daemonapi.FleetApproval
+		if !decodeRequest(w, r, &p) {
+			return
+		}
+		mode, err := fleetService.SetApproval(ctx, p)
+		writeFleet(w, mode, err)
+	})
 	serveFleet("POST /fleet/action", func(ctx context.Context, r *http.Request, w http.ResponseWriter) {
 		var p FleetActionReply
 		if !decodeRequest(w, r, &p) {

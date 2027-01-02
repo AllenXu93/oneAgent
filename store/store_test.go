@@ -125,3 +125,22 @@ func TestIndexTranscriptRecordsPreservesAgyFileOrder(t *testing.T) {
 		t.Fatalf("unexpected AGY positions: %d, %d", records[1].Event.Position, records[2].Event.Position)
 	}
 }
+
+func TestRemoteApprovalPolicy(t *testing.T) {
+	for _, p := range []ApprovalChange{
+		{ManagedID: "id", Expected: "default", Mode: "bypass"},
+		{ManagedID: "id", Expected: "no-tools", Mode: "default"},
+		{ManagedID: "id", Expected: "no-tools", Mode: "interactive"},
+		{Expected: "native", Mode: "interactive"},
+		{ManagedID: "id", Mode: "default"},
+	} {
+		if p.RemoteAllowed() {
+			t.Fatalf("unexpected remote change: %+v", p)
+		}
+	}
+	change := ApprovalChange{ManagedID: "id", Expected: "native", Mode: "interactive"}
+	cmd := Command{Kind: "set_approval", ApprovalChange: &change}
+	if !change.RemoteAllowed() || cmd.RequiredVersion() != 17 {
+		t.Fatalf("unsupported change: %+v", cmd)
+	}
+}

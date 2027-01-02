@@ -187,6 +187,11 @@ func (a *App) headerIcons(c *ui.Context, show, compact bool) {
 		case paper || show:
 			a.headerIcon(c, infoMark, "会话详情：模型、用量与目录", a.headerDetail, func() {
 				a.headerDetail = !a.headerDetail
+				if a.headerDetail {
+					a.refreshQueued(a.selected)
+				} else if a.approvalEdit != nil && !a.approvalEdit.saving {
+					a.approvalEdit = nil
+				}
 			})
 			a.paperBookmarkButton(c)
 			if paper && !compact {
@@ -388,24 +393,7 @@ func (a *App) headerDetails(c *ui.Context) {
 	s := d.Session
 	ui.Column(c).Gap(5).Padding(2, 0, 2, 30).Children(func() {
 		a.headerDirectory(c, s)
-		policy := "未同步"
-		if s.ManagedID == "" {
-			policy = "原生 CLI 管理"
-		} else if a.approvalKey == a.selected {
-			switch a.approvalMode {
-			case "default":
-				policy = "默认策略"
-			case "native":
-				policy = "由原生 CLI 决定"
-			case "interactive":
-				policy = "交互审批"
-			case "no-tools":
-				policy = "禁用工具"
-			case "bypass":
-				policy = "Full · 跳过审批"
-			}
-		}
-		ui.Text(c, "权限 · "+policy).FontSize(11.5).TextColor(t.TextMuted).SingleLine()
+		a.sessionApproval(c, s)
 		if width := a.mainPaneWidth(c); width < headerCostWidth {
 			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 				if branch := a.sessionBranch(s); width < headerBranchWidth && branch != "" {

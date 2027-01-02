@@ -291,6 +291,15 @@ func (c *Client) Dispatch(ctx context.Context, machine string, command store.Com
 		}
 		return c.command(ctx, http.MethodPost, "/v1/sessions/"+url.PathEscape(ref.String())+"/messages", body)
 
+	case "set_approval":
+		ref, err := refOf(machine, command)
+		if err != nil {
+			return "", err
+		}
+		if command.ApprovalChange == nil || !command.ApprovalChange.RemoteAllowed() {
+			return "", errors.New("gateway: unsupported approval mode")
+		}
+		return c.command(ctx, http.MethodPost, "/v1/sessions/"+url.PathEscape(ref.String())+"/approval", command.ApprovalChange)
 	case "reply_action":
 		ref, err := refOf(machine, command)
 		if err != nil {

@@ -18,6 +18,7 @@ import (
 	"github.com/AllenXu93/oneAgent/engine"
 	"github.com/AllenXu93/oneAgent/gateway"
 	"github.com/AllenXu93/oneAgent/internal/memstore"
+	"github.com/AllenXu93/oneAgent/pkg/daemonapi"
 	"github.com/AllenXu93/oneAgent/pkg/gatewayclient"
 	"github.com/AllenXu93/oneAgent/session"
 	"github.com/AllenXu93/oneAgent/store"
@@ -198,5 +199,67 @@ func testManagedActions(t *testing.T, cli, fixture string) {
 	result, err := owner.d.sessions.WaitTurn(ctx, run.ID, input.TurnID)
 	if err != nil || result.Status != session.StatusCompleted || result.Output != "received" {
 		t.Fatalf("wrong terminal result %+v: %v", result, err)
+	}
+
+	// WaitTurn may publish before the worker has finalized session metadata.
+	watchWait(t, owner.d.sessions, run.ID, session.StatusCompleted)
+	change := store.ApprovalChange{ManagedID: run.ID, Expected: "interactive", Mode: "bypass"}
+	cmd := store.Command{Kind: "set_approval", NativeID: ref.NativeID, Engine: cli, ApprovalChange: &change}
+	if _, err := owner.d.setRemoteApproval(ctx, cmd); err == nil {
+		t.Fatal("remote bypass allowed")
+	}
+	change.Mode = "default"
+	dispatch := func(token string) (string, error) {
+		client, err := gatewayclient.Open(gatewayclient.Options{URL: server.URL, Token: token})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return client.Dispatch(ctx, node, cmd)
+	}
+	if _, err := dispatch("reader"); err == nil {
+		t.Fatal("reader changed policy")
+	}
+	change.ManagedID = "another"
+	if _, err := dispatch("controller"); err == nil {
+		t.Fatal("retargeted policy change")
+	}
+	change.ManagedID = run.ID
+	if mode, err := dispatch("controller"); err != nil || mode != "default" {
+		t.Fatalf("change approval: %q %v", mode, err)
+	}
+	if _, err := dispatch("controller"); err == nil {
+		t.Fatal("accepted stale request")
+	}
+	if snap, err := owner.d.sessions.QueueSnapshot(run.ID); err != nil || snap.Approval != "default" {
+		t.Fatal(snap, err)
+	}
+
+	// The desktop uses a machine-local socket, including for an explicit Full grant.
+	fleet := newFleet(owner.cfg, "", owner.d.sessions, owner.d.db, conv)
+	fleet.bus = newBus()
+	localCtx, stop := context.WithCancel(ctx)
+	defer stop()
+	ready := make(chan struct{})
+	close(ready)
+	closeSocket, err := owner.d.serveConversations(localCtx, conv, fleet, ready, stop)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer closeSocket()
+	desktop, err := ConnectConversations(ctx, Options{StateDir: owner.state, Config: owner.cfg}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer desktop.Close()
+	if _, err := desktop.List(ctx); err != nil {
+		t.Fatal(err)
+	}
+	change.Expected, change.Mode = "default", "bypass"
+	p := daemonapi.FleetApproval{Key: run.ID, Change: change}
+	if mode, err := desktop.SetApproval(ctx, p); err != nil || mode != "bypass" {
+		t.Fatalf("local approval: %q %v", mode, err)
+	}
+	if snap, err := desktop.QueueSnapshot(ctx, run.ID); err != nil || snap.Approval != "bypass" || len(snap.ApprovalOptions) == 0 {
+		t.Fatal(snap, err)
 	}
 }

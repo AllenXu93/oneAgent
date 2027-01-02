@@ -2,7 +2,12 @@
 
 package session
 
-import "testing"
+import (
+	"slices"
+	"testing"
+
+	"github.com/AllenXu93/oneAgent/store"
+)
 
 func TestSetApprovalAndSnapshot(t *testing.T) {
 	h := newHarness(t)
@@ -106,6 +111,48 @@ func TestAdoptedACPApprovalMode(t *testing.T) {
 		s.ManagedDefaults = true
 		if s.ApprovalMode() != "default" {
 			t.Fatal("managed defaults changed")
+		}
+	}
+}
+
+func TestChangeApprovalOnResumedSession(t *testing.T) {
+	h := newHarness(t)
+	s := Session{Engine: "agy", ResumedFrom: "original", NativeID: "original"}
+	if err := createSession(h.state, &s); err != nil {
+		t.Fatal(err)
+	}
+	snap, err := h.manager.QueueSnapshot(s.ID)
+	if err != nil || snap.Approval != "native" || !slices.Contains(snap.ApprovalOptions, "bypass") {
+		t.Fatal(snap, err)
+	}
+	p := store.ApprovalChange{ManagedID: s.ID, Expected: "native", Mode: "bypass"}
+	if mode, err := h.manager.ChangeApproval(p); err != nil || mode != "bypass" {
+		t.Fatal(mode, err)
+	}
+	p.Mode = "default"
+	if _, err := h.manager.ChangeApproval(p); err == nil {
+		t.Fatal("overwrote stale setting")
+	}
+	p.Expected = "bypass"
+	if mode, err := h.manager.ChangeApproval(p); err != nil || mode != "native" {
+		t.Fatal(mode, err)
+	}
+	if _, err := update(h.state, s.ID, func(s *Session) error { s.Active = &ActiveTurn{ID: "active"}; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	p.Expected, p.Mode = "native", "interactive"
+	if _, err := h.manager.ChangeApproval(p); err == nil {
+		t.Fatal("changed active session")
+	}
+	if snap, err := h.manager.QueueSnapshot(s.ID); err != nil || len(snap.ApprovalOptions) != 0 || snap.Approval != "native" {
+		t.Fatal(snap, err)
+	}
+}
+
+func TestApprovalChoicesNotAvailableWhileBusy(t *testing.T) {
+	for _, s := range []Session{{Queue: []Job{{}}}, {Status: StatusInProgress}, {Status: StatusCancelled}, {Status: StatusHeld}} {
+		if s.checkApprovalChange() == nil || len(s.approvalOptions()) != 0 {
+			t.Fatalf("unexpected options for status %q queue %d", s.Status, len(s.Queue))
 		}
 	}
 }

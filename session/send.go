@@ -125,8 +125,8 @@ func (m *Manager) applySwitch(id, name, model, effort, approval string) (Session
 			return fail(ErrStopped, "session is cancelled; start a new one with new --resume to continue this conversation")
 		}
 		if approval != "" {
-			if s.Active != nil || len(s.Queue) != 0 || s.Status == StatusInProgress || s.Status == StatusHeld {
-				return engine.ErrSessionBusy
+			if err := s.checkApprovalChange(); err != nil {
+				return err
 			}
 			if err := s.SessionSettings.SetApproval(s.Engine, approval); err != nil {
 				return err
@@ -252,6 +252,7 @@ func (m *Manager) QueueSnapshot(id string) (out store.QueueSnapshot, err error) 
 		return out, err
 	}
 	out.Approval = s.ApprovalMode()
+	out.ApprovalOptions = s.approvalOptions()
 	if s.Active != nil && !s.Active.externalWriter() {
 		out.ActiveTurn = s.Active.ID
 	}

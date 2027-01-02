@@ -244,6 +244,9 @@ type App struct {
 	pendingRevision           uint64
 	queueReadKey              string
 	approvalKey, approvalMode string
+	approvalManaged           string
+	approvalOptions           []string
+	approvalEdit              *approvalEditor
 	queueReadID               uint64
 	// echo is a message the composer just sent that the transcript has not
 	// received yet. It is drawn as the user's own bubble with a sending mark,

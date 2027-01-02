@@ -685,7 +685,7 @@ export const api = {
   },
 
   async queue(gateway: string, token: string, ref: Ref, signal?: AbortSignal) {
-    const { result } = await request<{ result: QueueEntry[] | { items: QueueEntry[]; approval?: string; active_turn?: string } }>(
+    const { result } = await request<{ result: QueueEntry[] | { items: QueueEntry[]; approval?: string; approval_options?: string[]; active_turn?: string } }>(
       gateway, token, sessionPath(ref) + '/queue?controls=1', { signal })
     // Older gateways return only the queue.
     const reply = Array.isArray(result) ? { result, approval: undefined, activeTurn: undefined }
@@ -694,7 +694,18 @@ export const api = {
       typeof row?.turn_id !== 'string' || !row.turn_id || typeof row.text !== 'string' ||
       typeof row.steerable !== 'boolean' || (row.separate_turn != null && typeof row.separate_turn !== 'boolean')
     )) throw new Error('排队列表格式无效')
-    return reply
+    const options = !Array.isArray(result) && Array.isArray(result.approval_options) && result.approval !== 'no-tools'
+      ? result.approval_options.filter(mode => mode === 'interactive' || mode === 'default') : []
+    return { ...reply, ...(options.length ? { approvalOptions: options } : {}) }
+  },
+
+  async setApproval(gateway: string, token: string, ref: Ref, managedID: string, expected: string, mode: 'interactive' | 'default') {
+    const { result } = await request<{ result: string }>(gateway, token, sessionPath(ref) + '/approval', {
+      method: 'POST',
+      body: JSON.stringify({ managed_id: managedID, expected, mode }),
+    })
+    if (result !== mode && !(mode === 'default' && result === 'native')) throw new Error('权限未同步，请刷新后重试')
+    return result
   },
 
   steer(gateway: string, token: string, ref: Ref, turnID: string): Promise<{ result: SendResult }> {

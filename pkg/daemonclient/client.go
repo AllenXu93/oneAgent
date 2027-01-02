@@ -705,3 +705,9 @@ func (c *ConversationClient) ProjectMemory(ctx context.Context, p memory.Action)
 	err := c.post(ctx, "/settings/memory", p, &out)
 	return out, err
 }
+
+func (c *ConversationClient) SetApproval(ctx context.Context, p daemonapi.FleetApproval) (string, error) {
+	var mode string
+	err := c.post(ctx, "/fleet/approval", p, &mode)
+	return mode, err
+}

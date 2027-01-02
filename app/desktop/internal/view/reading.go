@@ -183,6 +183,9 @@ func (a *App) openSessionWithDraft(key string, keepDraft bool) {
 		a.parkChat()
 	}
 	a.tabSelected(key)
+	if a.selected != key {
+		a.approvalEdit = nil
+	}
 	a.selected = key
 	a.setSelected(key)
 	a.refreshQueued(key)

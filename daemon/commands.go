@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"time"
 
 	"github.com/AllenXu93/oneAgent/engine"
@@ -84,6 +85,8 @@ func (d *daemon) executeWithUploads(ctx context.Context, payload []byte, source 
 		result, err = d.readSessionFile(ctx, command)
 	case "turn_result":
 		result, err = d.commandResult(ctx, command)
+	case "set_approval":
+		result, err = d.setRemoteApproval(ctx, command)
 	case "reply_action":
 		err = d.replyAction(ctx, command)
 		result = struct{}{}
@@ -151,7 +154,12 @@ func (d *daemon) executeWithUploads(ctx context.Context, payload []byte, source 
 		result, err = d.sessions.Steer(ctx, command.ID, command.TurnID)
 	case "queue":
 		if command.WithControls {
-			result, err = d.sessions.QueueSnapshot(command.ID)
+			var snap store.QueueSnapshot
+			snap, err = d.sessions.QueueSnapshot(command.ID)
+			snap.ApprovalOptions = slices.DeleteFunc(snap.ApprovalOptions, func(mode string) bool {
+				return !(store.ApprovalChange{ManagedID: command.ID, Expected: snap.Approval, Mode: mode}).RemoteAllowed()
+			})
+			result = snap
 		} else {
 			result, err = d.sessions.Queued(command.ID)
 		}

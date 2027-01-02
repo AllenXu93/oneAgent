@@ -217,3 +217,21 @@ test('interactive startup selects a distinct route and replies send scoped choic
     assert.deepEqual(sent.at(-1)[1], payload)
   }
 })
+
+test('session approval uses the displayed policy and never offers local-only grants', async t => {
+  const reply = t.mock.method(globalThis, 'fetch', async () => Response.json({ result: {
+    items: [], approval: 'native', approval_options: ['default', 'interactive', 'bypass', 'no-tools'],
+  } }))
+  const snapshot = await api.queue(gateway, 'fake', ref)
+  assert.deepEqual(snapshot.approvalOptions, ['default', 'interactive'])
+  reply.mock.mockImplementation(async (url, init) => {
+    assert.ok(new URL(url).pathname.endsWith('/approval'))
+    assert.equal(init.method, 'POST')
+    assert.deepEqual(JSON.parse(init.body), { managed_id: 'm', expected: 'native', mode: 'interactive' })
+    return Response.json({ result: 'interactive' })
+  })
+  assert.equal(await api.setApproval(gateway, 'fake', ref, 'm', snapshot.approval, 'interactive'), 'interactive')
+  reply.mock.mockImplementation(async () => Response.json({ result: [] }))
+  assert.equal((await api.queue(gateway, 'fake', ref)).approvalOptions, undefined)
+  await assert.rejects(api.setApproval(gateway, 'fake', ref, 'm', 'interactive', 'default'), /未同步/)
+})

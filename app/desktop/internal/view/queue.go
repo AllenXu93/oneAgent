@@ -28,7 +28,7 @@ func (a *App) followQueued() {
 }
 
 func (a *App) queueBusy(key string) bool {
-	return a.inflight[key] || a.steering != "" || a.pendingBusy != ""
+	return (a.approvalEdit != nil && a.approvalEdit.key == key && a.approvalEdit.saving) || a.inflight[key] || a.steering != "" || a.pendingBusy != ""
 }
 
 func (a *App) refreshQueued(key string) {
@@ -67,7 +67,15 @@ func (a *App) refreshQueued(key string) {
 				a.refreshQueued(key)
 				return
 			}
+			if current, ok := a.session(key); !ok || current.ManagedID != row.ManagedID {
+				a.refreshQueued(key)
+				return
+			}
 			a.approvalKey, a.approvalMode = key, snap.Approval
+			a.approvalManaged, a.approvalOptions = row.ManagedID, snap.ApprovalOptions
+			if ed := a.approvalEdit; ed != nil && (ed.managed != row.ManagedID || ed.expected != snap.Approval || len(snap.ApprovalOptions) == 0) {
+				a.approvalEdit = nil
+			}
 			a.applyQueued(key, snap.Items)
 			a.win.Invalidate()
 		})
